@@ -88,6 +88,11 @@ the wrapper label does not rename an existing snapshot ID.
 
 ## 4. Validate
 
+Run the checks as the operator who owns the config and secrets.
+`offsite-s3` is the name in this example. If you copied the repository's
+[example files](../examples), use `onsite-garage` or `offsite-storj` as
+configured. Both use the S3 API, even when the service is on your LAN.
+
 ```sh
 duplicacy-backup config validate --storage offsite-s3 homes
 ```
@@ -103,9 +108,10 @@ repository there.
 sudo duplicacy-backup backup --storage offsite-s3 --dry-run homes
 ```
 
-Backup uses `sudo` because it creates a Btrfs snapshot and reads the full source
-tree. Normal sudo metadata keeps config, secrets, logs, state, and locks rooted
-under the operator profile rather than `/root`.
+The wrapper checks for root even on a backup preview. The real backup
+creates a Btrfs snapshot and reads the full source tree for every
+destination. Run `sudo` from the operator account to keep using the
+same profile and storage credentials.
 
 ## 6. Real Backup
 
@@ -113,11 +119,20 @@ under the operator profile rather than `/root`.
 sudo duplicacy-backup backup --storage offsite-s3 homes
 ```
 
-After the first backup, check health:
+## 7. Check the S3 backup without sudo
+
+Run these checks as the operator. Check freshness,
+verify revision references and confirm that the new revision is visible.
 
 ```sh
 duplicacy-backup health status --storage offsite-s3 homes
+duplicacy-backup health verify --storage offsite-s3 homes
+duplicacy-backup restore list-revisions --storage offsite-s3 homes
 ```
+
+For a file recovery test, use the [S3 restore drill](restore-drills.md#s3-api-restore)
+with `--storage offsite-s3`. See the [cheat sheet](cheatsheet.md#s3-api-storage)
+for deeper checks and retention commands.
 
 For scheduling, restore drills, local filesystem repository rules, and update
 workflow, continue with the [documentation index](README.md).

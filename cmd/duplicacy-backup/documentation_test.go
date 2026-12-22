@@ -9,7 +9,9 @@ import (
 	"testing"
 
 	"github.com/phillipmcmahon/synology-duplicacy-backup/internal/command"
+	"github.com/phillipmcmahon/synology-duplicacy-backup/internal/config"
 	"github.com/phillipmcmahon/synology-duplicacy-backup/internal/duplicacy"
+	"github.com/phillipmcmahon/synology-duplicacy-backup/internal/secrets"
 	"github.com/phillipmcmahon/synology-duplicacy-backup/internal/workflow"
 )
 
@@ -41,44 +43,114 @@ func TestDocumentedSnapshotID(t *testing.T) {
 	}
 }
 
-func TestDocumentedVerificationCommands(t *testing.T) {
+func TestDocumentedAPIStorage(t *testing.T) {
+	path := filepath.Join(repoRoot(t), "examples", "homes-backup.toml")
+	file, err := config.ParseFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const keys = "examples/homes-secrets.toml"
+	body := readGuide(t, keys)
+	for name, location := range map[string]string{"onsite-garage": "local", "offsite-storj": "remote"} {
+		values, err := file.ResolveValues(name, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec := duplicacy.NewStorageSpec(values["STORAGE"])
+		if values["LOCATION"] != location || spec.IsLocalPath() || !spec.NeedsSecrets() {
+			t.Errorf("%s: expected a %s API endpoint with credentials", name, location)
+		}
+		sec, err := secrets.ParseSecrets(strings.NewReader(body), keys, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := spec.ValidateSecrets(sec); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestDocumentedStorageCommands(t *testing.T) {
 	// Parse the copyable commands, without starting Duplicacy or invoking sudo.
 	meta := workflow.MetadataForLogDir("duplicacy-backup", "dev", "now", t.TempDir())
 	rt := workflow.DefaultEnv()
-	example := regexp.MustCompile(`(?m)^(sudo (?:-n )?)?((?:/usr/local/bin/)?duplicacy-backup health verify .+)$`)
+	example := regexp.MustCompile(`(?m)^(sudo (?:-n )?)?((?:/usr/local/bin/)?duplicacy-backup .*--storage \S+.*)$`)
 	policy := readGuide(t, "docs/privilege-model.md")
-	for _, path := range []string{"docs/cheatsheet.md", "docs/workflow-scheduling.md"} {
+	guides := []string{
+		"README.md", "docs/quickstart.md", "docs/cheatsheet.md", "docs/cli.md",
+		"docs/configuration.md", "docs/operations.md", "docs/privilege-model.md",
+		"docs/restore-drills.md", "docs/troubleshooting.md", "docs/workflow-scheduling.md",
+	}
+	for _, path := range guides {
 		scheduled := path == "docs/workflow-scheduling.md"
-		type check struct {
-			storage string
-			chunks  bool
-		}
-		seen := map[check]bool{}
+		seen := map[string]bool{}
 		for _, m := range example.FindAllStringSubmatch(readGuide(t, path), -1) {
+			if strings.Contains(m[2], "--storage <") {
+				continue // A command template, not a configured destination.
+			}
 			args := strings.Fields(m[2])[1:]
 			parsed, err := command.ParseRequest(args, meta, rt)
-			if err != nil || parsed == nil || parsed.Request == nil {
+			if err != nil || parsed == nil || parsed.Request == nil || parsed.Command == nil {
 				t.Errorf("%s: invalid command %q: %v", path, m[0], err)
 				continue
 			}
 			req := parsed.Request
-			local := req.Target() == "onsite-usb"
+			needsSudo := req.DoBackup
+			if req.Target() == "onsite-usb" {
+				needsSudo = needsSudo || req.ConfigCommand == "validate" || req.HealthCommand != "" ||
+					(req.RestoreCommand != "" && req.RestoreCommand != "plan") ||
+					req.DoPrune || (req.DoCleanupStore && !req.DryRun)
+			}
 			usesSudo := m[1] != ""
-			if req.Source != "homes" || req.HealthCommand != "verify" || usesSudo != local {
+			if req.Source != "homes" || usesSudo != needsSudo {
 				t.Errorf("%s: check label, operation and privileges in %q", path, m[0])
 			}
-			if scheduled && local {
+			if scheduled && needsSudo && !req.ForcePrune && !req.DoCleanupStore {
 				// Match a complete sudoers entry, including the order of the arguments.
 				entry := regexp.MustCompile(`(?m)^[ \t]+` + regexp.QuoteMeta(m[2]) + `(, \\)?$`)
 				if m[1] != "sudo -n " || !entry.MatchString(policy) {
 					t.Errorf("%s: expected sudo -n and an exact sudoers entry for %q", path, m[2])
 				}
 			}
-			seen[check{req.Target(), req.HealthChunks}] = true
+			op := parsed.Command.DisplayName()
+			if req.HealthChunks {
+				op += " --chunks"
+			}
+			if req.DryRun {
+				op += " --dry-run"
+			}
+			if req.ForcePrune {
+				op += " --force"
+			}
+			seen[req.Target()+" "+op] = true
 		}
-		for _, want := range []check{{"onsite-usb", false}, {"onsite-usb", true}, {"offsite-storj", false}, {"offsite-storj", true}} {
-			if !seen[want] {
-				t.Errorf("%s: missing %s verification example (chunks=%t)", path, want.storage, want.chunks)
+		require := func(storage string, commands ...string) {
+			t.Helper()
+			for _, op := range commands {
+				if !seen[storage+" "+op] {
+					t.Errorf("%s: missing %s example for %s", path, op, storage)
+				}
+			}
+		}
+		switch path {
+		case "README.md":
+			require("onsite-garage", "config validate", "health verify", "restore select", "backup --dry-run", "backup")
+			require("offsite-storj", "health verify", "prune --dry-run")
+		case "docs/restore-drills.md":
+			require("onsite-garage", "restore list-revisions", "restore select", "restore run --dry-run", "restore run")
+		case "docs/cheatsheet.md", "docs/workflow-scheduling.md":
+			require("onsite-usb", "health verify", "health verify --chunks")
+			for _, storage := range []string{"onsite-garage", "offsite-storj"} {
+				require(storage, "health status", "health doctor", "health verify", "health verify --chunks", "prune")
+				if scheduled {
+					require(storage, "backup")
+				} else {
+					require(storage, "config validate", "prune --dry-run", "cleanup-storage",
+						"diagnostics", "restore list-revisions", "restore select")
+				}
+			}
+			if !scheduled {
+				require("onsite-garage", "backup", "backup --dry-run", "cleanup-storage --dry-run", "restore plan", "restore run")
 			}
 		}
 	}

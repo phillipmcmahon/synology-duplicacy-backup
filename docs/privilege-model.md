@@ -24,23 +24,42 @@ started with `sudo` from the operator account, the same operator-owned secrets
 file is accepted so root-required operations do not require a separate root copy
 of the runtime profile. The secrets directory should use mode `0700`.
 
+## Privileges by storage type
+
+Run each command from the account that owns the profile. The wrapper
+protects a repository when **both** conditions apply. Its `location` is
+`"local"` and its `storage` is a filesystem path or `file://` URL.
+A local Garage endpoint uses API credentials just like a remote S3 gateway.
+
+| Operation | S3 API, local or remote | Protected local path | Remote mount |
+|---|---|---|---|
+| `config explain`, `config paths`, `diagnostics`, `notify test`, `restore plan` | Operator | Operator | Operator |
+| `config validate`, `health status`, `health doctor`, `health verify` with or without `--chunks` | Operator | `sudo` | Operator |
+| `restore list-revisions`, `restore select`, `restore run` | Operator | `sudo` | Operator |
+| `prune` including `--dry-run` | Operator | `sudo` | Operator |
+| `cleanup-storage --dry-run` | Operator | Operator | Operator |
+| `cleanup-storage` | Operator | `sudo` | Operator |
+| `backup` including `--dry-run` | `sudo` | `sudo` | `sudo` |
+
+The operator needs the appropriate API credentials or mount permissions
+for the operation and a writable drill root for restores. A successful read
+does not prove permission to delete objects. A prune preview reads repository
+metadata. A cleanup simulation only prints commands.
+
+See [S3 API commands](cheatsheet.md#s3-api-storage) for examples.
+
 ## Root-Required Commands
 
-These commands require root because of the work they perform:
-
-| Command | Why root is required |
-|---|---|
-| `backup` | Creates a btrfs snapshot and needs complete source-tree read access. |
-| `config validate`, health checks and restore access for protected local filesystem storage | Reads protected metadata and, for content checks or file restores, the stored chunks. `restore plan` only reads configuration and state. |
-| `prune` / `prune --dry-run` for local filesystem storage | Reads protected local repository snapshot metadata to produce the safe-prune preview, and may then mutate the repository. |
-| `cleanup-storage` for local filesystem storage | Mutates a protected local backup repository. Local repository chunks and snapshots should remain OS-protected and policy-managed. |
-| `update --yes` | Activates a managed install under system-owned paths. |
-| `rollback --yes` | Changes managed install symlinks under system-owned paths. |
+A backup snapshots the Btrfs source and reads the entire source tree.
+The wrapper checks for root even on a dry run. This check applies to
+every destination. Activating a managed update or rollback also needs
+root because it changes system-owned files.
 
 For root-required commands, keep the canonical runtime profile under the
 operator user and invoke through `sudo` from that operator account:
 
 ```bash
+sudo duplicacy-backup backup --storage onsite-garage homes
 sudo duplicacy-backup backup --storage onsite-usb homes
 ```
 
@@ -99,6 +118,7 @@ need separate entries because only one includes `--chunks`.
 
 ```sudoers
 Cmnd_Alias DUPLICACY_BACKUP_SCHEDULED_BACKUPS = \
+    /usr/local/bin/duplicacy-backup backup --storage onsite-garage homes, \
     /usr/local/bin/duplicacy-backup backup --storage onsite-usb homes, \
     /usr/local/bin/duplicacy-backup backup --storage offsite-storj homes
 
@@ -113,6 +133,10 @@ Cmnd_Alias DUPLICACY_BACKUP_LOCAL_HEALTH = \
 
 operator ALL=(root) NOPASSWD: DUPLICACY_BACKUP_SCHEDULED_BACKUPS, DUPLICACY_BACKUP_LOCAL_PRUNE, DUPLICACY_BACKUP_LOCAL_HEALTH
 ```
+
+For an API-only schedule, keep just the backup commands you use and
+grant only the `DUPLICACY_BACKUP_SCHEDULED_BACKUPS` alias. API health
+checks and prune need no sudoers entries.
 
 For a scheduled JSON report, replace the relevant command with its exact
 JSON variant, such as `/usr/local/bin/duplicacy-backup health verify --json-summary --storage onsite-usb homes`.
@@ -135,19 +159,15 @@ would allow the operator to run every subcommand as root.
 
 ## Non-Root-Capable Commands
 
-These commands are intended to run as a normal user when their selected config,
-secrets, storage, workspace, state, log, and lock paths are accessible:
+Use the [privilege table](#privileges-by-storage-type) for repository
+commands. These details explain why similar operations can differ.
 
-| Command | Notes |
-|---|---|
-| `restore plan` | Reads config/state only and does not probe repository metadata. |
-| `restore select` / `restore run` / `restore list-revisions` | Use the operator's credentials for object storage or mount permissions for remote filesystems. Restores write to a private drill workspace without replaying DSM ACLs. Use `sudo` for protected local filesystem repositories. |
-| `health status` / `health doctor` | Use `sudo` for protected local filesystem repositories. The Btrfs readiness probes in `health doctor` use unprivileged `stat` calls. |
-| `health verify` / `health verify --chunks` | The default checks revision references. Adding `--chunks` reads and verifies chunk contents. Both require `sudo` for protected local filesystem repositories. Use the operator's credentials for object storage or mount permissions for remote filesystems. Neither check needs source Btrfs access. |
-| `prune` / `cleanup-storage` for object storage or remote mounted filesystem storage | Mutates storage through Duplicacy credentials or mount permissions. The authority boundary is the credential or mount, not OS root. |
-| `cleanup-storage --dry-run` | Simulation-only; prints the repository validation and cleanup commands but does not scan chunks or inspect protected repository metadata. |
-| `config` / `diagnostics` / `notify` | Reads config/secrets and writes only normal command output or notifications. |
-| `update --check-only` / `rollback --check-only` | Inspects managed install state without changing it. |
+- `restore plan` reads config and state. Listing and restoring revisions
+  read the repository. Restores also need a writable workspace.
+- The Btrfs readiness probes in `health doctor` use unprivileged `stat`
+  calls. Neither verification depth requires a source snapshot.
+- `update --check-only` and `rollback --check-only` inspect the managed
+  installation without changing it.
 
 ## Repository Mutation Boundary
 

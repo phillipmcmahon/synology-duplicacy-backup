@@ -125,8 +125,54 @@ active path so the operator knows what remains to inspect or rerun.
 
 ## Start Here
 
-Pick the label and storage you want to prove. For most operator restores, start
-with the guided flow:
+Pick the storage entry whose copy you want to test. The examples below
+use an existing NAS with a configured source. On a replacement NAS
+without a source, start with [revision listing](new-nas-restore.md).
+
+### S3 API restore
+
+Run these commands without `sudo` from the account that owns the profile.
+Use `onsite-garage` for the local Garage example or substitute
+`offsite-storj` for the remote S3 gateway. Check that the operator can
+write to the existing `/volume1/restore-drills` share outside the source.
+
+```bash
+duplicacy-backup config explain --storage onsite-garage homes
+duplicacy-backup config validate --storage onsite-garage homes
+duplicacy-backup health status --storage onsite-garage homes
+duplicacy-backup restore list-revisions --storage onsite-garage homes
+```
+
+For a guided drill, choose a revision, inspect the contents and select
+a known file. Review the destination before confirming.
+
+```bash
+duplicacy-backup restore select --storage onsite-garage --workspace-root /volume1/restore-drills homes
+```
+
+For a command-line drill, replace `2403` and `docs/readme.md` with a
+revision and a path from that repository. Preview the command, then
+run it interactively. The preview does not check whether the file exists.
+
+```bash
+duplicacy-backup restore plan --storage onsite-garage homes
+duplicacy-backup restore run --storage onsite-garage --revision 2403 --path docs/readme.md --workspace-root /volume1/restore-drills --dry-run homes
+duplicacy-backup restore run --storage onsite-garage --revision 2403 --path docs/readme.md --workspace-root /volume1/restore-drills homes
+```
+
+Open the restored file in the reported job folder and compare it with a
+known good copy from that revision. When testing the offsite copy, list
+its own revisions first. The same number can refer to different backups.
+
+```bash
+duplicacy-backup restore list-revisions --storage offsite-storj homes
+duplicacy-backup restore select --storage offsite-storj homes
+```
+
+### Protected local filesystem restore
+
+Use `sudo` for commands that read the protected USB repository. You can
+explain the configuration and plan a restore as the operator.
 
 ```bash
 duplicacy-backup config explain --storage onsite-usb homes
@@ -135,18 +181,20 @@ sudo duplicacy-backup health status --storage onsite-usb homes
 sudo duplicacy-backup restore select --storage onsite-usb homes
 ```
 
-Use the expert primitives when you want a step-by-step runbook instead:
+For a command-line drill, substitute your revision and file path.
 
 ```bash
 duplicacy-backup restore plan --storage onsite-usb homes
 sudo duplicacy-backup restore list-revisions --storage onsite-usb homes
-sudo duplicacy-backup restore run --storage onsite-usb --revision <revision> --yes homes
+sudo duplicacy-backup restore run --storage onsite-usb --revision 2403 --path docs/readme.md homes
 ```
 
-`restore plan` shows the resolved storage, the suggested job folder and
-commands for listing and restoring. Use its wrapper commands for a full
-or selective drill. Replace the placeholders and check the destination
-first because the examples include `--yes`.
+### Review the restore plan
+
+`restore plan` shows the resolved storage, suggested job folder and commands
+for listing and restoring. Check the revision, path and destination before
+using a generated command. The examples in the plan include `--yes`,
+which skips confirmation.
 
 For a new workspace, `restore run` writes `.duplicacy/preferences` using
 snapshot ID `data` and, where needed, keys from the label secrets file.
@@ -184,12 +232,9 @@ This default does not depend on `source_path`. `source_path` is only used as
 live-source and copy-back context when it is configured.
 
 Use `--workspace-root` when you want the tool to keep the predictable
-restore-job folder name but place it under a root you choose. Create this root
-yourself first, ideally as a Synology shared folder if you want DSM visibility:
-
-```bash
-sudo mkdir -p /volume1/restore-drills
-```
+restore-job folder name but place it under a root you choose. Create the
+parent first, ideally as a shared folder in DSM. Grant the operator write
+access for API restores. This example uses the protected USB repository.
 
 ```bash
 sudo duplicacy-backup restore run \
@@ -390,14 +435,18 @@ stricter permissions owned by the user that ran the restore.
 
 ## Full Restore Drill
 
-Run the restore into the drill workspace:
+Check free space and choose one command. Replace `2403` with a revision
+from that repository. Omitting `--path` restores the whole revision after
+you confirm the destination.
 
 ```bash
-sudo duplicacy-backup restore run \
-  --storage onsite-usb \
-  --revision <revision> \
-  --yes \
-  homes
+# S3 API
+duplicacy-backup restore run --storage onsite-garage --revision 2403 homes
+```
+
+```bash
+# Protected local filesystem
+sudo duplicacy-backup restore run --storage onsite-usb --revision 2403 homes
 ```
 
 Because the drill workspace starts empty, avoid `-overwrite` and `-delete`.
@@ -406,7 +455,7 @@ for a safe first restore drill. The wrapper uses Duplicacy's `-ignore-owner`
 flag automatically so non-root drills do not fail while replaying archived
 UID/GID metadata into the workspace.
 
-After the restore completes, inspect the restored tree:
+After the restore completes, change into the reported job folder and inspect the tree.
 
 ```bash
 find . -maxdepth 3 -type f | head
@@ -422,8 +471,13 @@ Pass a quoted file name or glob relative to the snapshot root. For a
 single file or an entire subtree, respectively, use commands like these.
 
 ```bash
-sudo duplicacy-backup restore run --storage onsite-usb --revision 2403 --path 'phillipmcmahon/Documents/tax.pdf' --yes homes
-sudo duplicacy-backup restore run --storage onsite-usb --revision 2403 --path 'phillipmcmahon/Music/*' --yes homes
+# S3 API
+duplicacy-backup restore run --storage onsite-garage --revision 2403 --path 'phillipmcmahon/Documents/tax.pdf' homes
+duplicacy-backup restore run --storage onsite-garage --revision 2403 --path 'phillipmcmahon/Music/*' homes
+
+# Protected local filesystem
+sudo duplicacy-backup restore run --storage onsite-usb --revision 2403 --path 'phillipmcmahon/Documents/tax.pdf' homes
+sudo duplicacy-backup restore run --storage onsite-usb --revision 2403 --path 'phillipmcmahon/Music/*' homes
 ```
 
 The glob matches the entire path. Both `*` and `?` can match a slash.

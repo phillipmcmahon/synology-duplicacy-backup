@@ -13,12 +13,21 @@ Start with the exact label and storage from the failed output. Most commands are
 storage-scoped, so checking the wrong storage can make a real problem look
 inconsistent.
 
-Useful first commands:
+For an S3 API failure, check the endpoint and profile as the operator.
+Substitute the affected storage name, such as `offsite-storj`, if needed.
 
 ```bash
-duplicacy-backup config validate --storage <storage> <label>
-duplicacy-backup health status --storage <storage> <label>
+duplicacy-backup config explain --storage onsite-garage homes
+duplicacy-backup config validate --storage onsite-garage homes
+duplicacy-backup health status --storage onsite-garage homes
+duplicacy-backup diagnostics --storage onsite-garage homes
 ```
+
+Check the URL, bucket, prefix and the keys for that storage name. If a
+read succeeds but prune fails, check the API permissions for the changes
+prune requests. Running the same check under `sudo` cannot grant additional
+bucket permissions. For a [protected local path](#repository-access-requires-sudo),
+use `sudo` for validation and health checks.
 
 If the problem came from Synology Task Scheduler, also read the task's captured
 standard output/error. Scheduler status tells you whether the command exited

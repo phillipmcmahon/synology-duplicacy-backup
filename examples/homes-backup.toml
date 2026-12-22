@@ -1,5 +1,6 @@
-# Example config for a single label with multiple named storage.
-# Place in <executable-dir>/.config/homes-backup.toml
+# Example config for a single label with several storage entries.
+# Place in $HOME/.config/duplicacy-backup/homes-backup.toml
+# Replace example URLs and paths with your own. Remove unused entries.
 
 label = "homes"
 source_path = "/volume1/homes"
@@ -36,6 +37,11 @@ storage = "/volume2/backups/homes"
 [storage.offsite-usb]
 location = "remote"
 storage = "/volume1/duplicacy/duplicacy/homes"
+
+# Local S3 API. Use the exact URL for your repository.
+[storage.onsite-garage]
+location = "local"
+storage = "minios://garage@storage.example.test/garage/homes"
 
 [storage.offsite-storj]
 location = "remote"

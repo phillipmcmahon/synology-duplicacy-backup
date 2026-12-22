@@ -47,7 +47,7 @@ Runtime operations are first-class commands with their own command names.
 
 | Command | Description |
 |---|---|
-| `backup --storage <storage> <label>` | Run a backup for the selected label and storage |
+| `backup --storage <storage> <label>` | Run a backup. Every destination requires `sudo`, including for `--dry-run`, because the wrapper checks source snapshot privileges. |
 | `prune --storage <storage> [--force] <label>` | Run threshold-guarded prune, or forced prune with `--force`; root is required for root-protected local filesystem repositories, including `--dry-run` previews |
 | `cleanup-storage --storage <storage> <label>` | Run exhaustive exclusive storage cleanup; root is required for root-protected local filesystem repositories except `--dry-run` simulation |
 
@@ -182,14 +182,51 @@ These examples show representative syntax. For a fuller operator command list,
 use the [operator cheat sheet](cheatsheet.md). For recurring Synology scheduling
 patterns, use [workflow-scheduling.md](workflow-scheduling.md).
 
-```bash
-# Runtime command: one label, one storage, one explicit operation
-sudo duplicacy-backup backup --storage onsite-usb homes
-sudo duplicacy-backup prune --storage onsite-usb homes
-sudo duplicacy-backup cleanup-storage --storage onsite-usb homes
+### Local and remote S3 APIs
 
-# Runtime command with modifiers
+Run repository operations as the operator with the configured storage keys.
+The examples use local Garage. Substitute `offsite-storj` for the Storj S3
+gateway. Choose the command for the task. For restores, use a revision and
+path from the selected storage and a writable workspace outside the source.
+
+```bash
+duplicacy-backup config validate --storage onsite-garage homes
+duplicacy-backup health status --storage onsite-garage homes
+duplicacy-backup health doctor --storage onsite-garage homes
+duplicacy-backup health verify --json-summary --storage onsite-garage homes
+duplicacy-backup diagnostics --storage onsite-garage homes
+duplicacy-backup notify test --dry-run --storage onsite-garage homes
+duplicacy-backup restore plan --storage onsite-garage homes
+duplicacy-backup restore list-revisions --storage onsite-garage homes
+duplicacy-backup restore select --storage onsite-garage homes
+duplicacy-backup restore run --storage onsite-garage --revision 2403 --path docs/readme.md homes
+duplicacy-backup prune --dry-run --storage onsite-garage homes
+duplicacy-backup cleanup-storage --dry-run --storage onsite-garage homes
+```
+
+For a content check, allow for reading the full retained history.
+
+```bash
+duplicacy-backup health verify --chunks --storage offsite-storj homes
+```
+
+The backup preview and the backup itself require source snapshot privileges.
+
+```bash
+sudo duplicacy-backup backup --dry-run --storage onsite-garage homes
+sudo duplicacy-backup backup --storage onsite-garage homes
+```
+
+### Protected local filesystem
+
+The cleanup preview only prints commands. Actual cleanup and prune
+require `sudo` on this path. See [maintenance examples](cheatsheet.md#prune).
+
+```bash
+# Backup and maintenance previews
 sudo duplicacy-backup backup --storage onsite-usb --json-summary --dry-run homes
+sudo duplicacy-backup prune --dry-run --storage onsite-usb homes
+duplicacy-backup cleanup-storage --dry-run --storage onsite-usb homes
 
 # Config command
 sudo duplicacy-backup config validate --storage onsite-usb homes
@@ -212,8 +249,12 @@ sudo duplicacy-backup restore select --storage onsite-usb --path-prefix phillipm
 # Expert restore primitives
 duplicacy-backup restore plan --storage onsite-usb homes
 sudo duplicacy-backup restore list-revisions --storage onsite-usb homes
-sudo duplicacy-backup restore run --storage onsite-usb --revision 2403 --path docs/readme.md --yes homes
+sudo duplicacy-backup restore run --storage onsite-usb --revision 2403 --path docs/readme.md homes
+```
 
+### Global commands
+
+```bash
 # Global update command
 /usr/local/bin/duplicacy-backup update --check-only
 
@@ -231,10 +272,10 @@ duplicacy-backup notify test update --provider ntfy --dry-run
   `diagnostics`, `health`, restore commands, and label-scoped `notify test`
   command needs `--storage <name>`.
 - Runtime operations are first-class commands with their own command names.
-- Root is required for `backup`, `prune`, `prune --dry-run`, and actual
-  `cleanup-storage` mutation against root-protected local filesystem
-  repositories. Remote mounted filesystem repositories are governed by mount
-  permissions; object repositories are governed by storage credentials.
+- `backup` always requires root, including `--dry-run`. For repository
+  operations, use [privileges by storage type](privilege-model.md#privileges-by-storage-type).
+  API access depends on credentials, including for prune and actual cleanup.
+  Remote mounts use the operator's mount permissions.
 - `prune --dry-run` reads a native dry-run plan and matches proposed
   deletions to the revision inventory by snapshot ID and revision. Missing or
   inconsistent evidence blocks the run. An explicit `--force` overrides the

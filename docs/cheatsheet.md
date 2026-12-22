@@ -1,57 +1,120 @@
 # Operator Cheat Sheet
 
-Run commands as the operator user by default. Use `sudo` only for operations
-that need root-level OS access, such as `backup`, local filesystem repository
-`prune`, `cleanup-storage`, `health status`, `health doctor`, or
-`health verify`, and managed install activation with `update --yes` or
-`rollback --yes`.
+Start from the DSM account that owns the profile. The examples use the
+`homes` label. Replace the storage name with the entry from your backup TOML.
+For a new repository, follow the [quickstart](quickstart.md) first.
 
-For scheduled tasks, prefer running the DSM task as the operator user and using
-a narrow `/etc/sudoers.d` rule plus `sudo -n` only for those exact
-root-required commands. See [`privilege-model.md`](privilege-model.md#least-privilege-sudo-for-scheduled-tasks).
-Do not schedule profile-using commands directly as `root`; direct root
-execution is rejected unless explicit profile roots are supplied.
+| Storage entry | Access | When to use sudo |
+|---|---|---|
+| `onsite-garage` | Local S3 API | Backup and its preview |
+| `offsite-storj` | Remote Storj S3 gateway | Backup and its preview |
+| `onsite-usb` | Protected local filesystem | Backup, validation, health, reading or restoring revisions, prune and actual cleanup |
 
-Despite its historical name, `duplicacy-backup` is now the operator entrypoint
-for backup, prune, health, diagnostics, restore drills, update, and rollback
-workflows.
+See the [privilege table](privilege-model.md#privileges-by-storage-type)
+for exceptions and [DSM tasks](workflow-scheduling.md) for scheduled commands.
+Use the [CLI reference](cli.md) for all flags. To schedule a job, run it
+as the operator and use `sudo -n` only for commands that need root.
 
-This is the primary home for copyable operator command examples. Use
-[`cli.md`](cli.md) when you need the full command surface and option reference.
+## S3 API storage
 
-`backup`, `prune`, `cleanup-storage`, `config`, `diagnostics`,
-`health`, restore commands, and label-scoped `notify test` commands need an
-explicit `--storage <name>`.
+Run the following checks without `sudo`. Both S3 examples use the
+[operator's keys](configuration.md#secrets). For the remote gateway, replace
+`onsite-garage` with `offsite-storj` throughout. The [quickstart](quickstart.md)
+uses the name `offsite-s3`.
 
-The selected storage must already be initialized with the Duplicacy CLI.
-`duplicacy-backup` validates and uses existing repositories; it does not create
-new ones.
+```bash
+duplicacy-backup config paths --storage onsite-garage homes
+duplicacy-backup config explain --storage onsite-garage homes
+duplicacy-backup config validate --storage onsite-garage homes
+duplicacy-backup health status --storage onsite-garage homes
+duplicacy-backup health doctor --storage onsite-garage homes
+duplicacy-backup health verify --storage onsite-garage homes
+duplicacy-backup diagnostics --storage onsite-garage homes
+```
 
-Use [Configuration and secrets](configuration.md) for storage model and secrets
-setup.
+To check a different destination, select it explicitly. For example, these
+commands report on the offsite copy and list its restore points.
+
+```bash
+duplicacy-backup config validate --storage offsite-storj homes
+duplicacy-backup health status --storage offsite-storj homes
+duplicacy-backup health doctor --storage offsite-storj homes
+duplicacy-backup restore list-revisions --storage offsite-storj homes
+```
 
 ## Common Runs
 
+### Backup
+
+Use `sudo` even for a preview. The wrapper checks the privileges needed
+to snapshot the Btrfs source and read all files for any destination.
+Choose a destination and preview the backup first.
+
 ```bash
-# Backup homes to storage onsite-usb
-sudo duplicacy-backup backup --storage onsite-usb homes
-
-# Safe prune homes on storage onsite-usb
-sudo duplicacy-backup prune --storage onsite-usb homes
-
-# Preview a backup of homes to storage onsite-usb
-sudo duplicacy-backup backup --storage onsite-usb --dry-run homes
-
-# Preview prune for homes on storage onsite-usb with detailed logs
-sudo duplicacy-backup prune --storage onsite-usb --verbose --dry-run homes
-
-# Run storage cleanup for homes on storage onsite-usb
-sudo duplicacy-backup cleanup-storage --storage onsite-usb homes
+sudo duplicacy-backup backup --dry-run --storage onsite-garage homes
+sudo duplicacy-backup backup --dry-run --storage onsite-usb homes
 ```
 
-Use `cleanup-storage` only as manual or exceptional maintenance, and only when
-no other client is writing to the same storage. Use `prune --force` only as an
-explicit operator action, not as a routine scheduled task.
+After checking the preview, run the matching command.
+
+```bash
+sudo duplicacy-backup backup --storage onsite-garage homes
+```
+
+```bash
+sudo duplicacy-backup backup --storage onsite-usb homes
+```
+
+### Prune
+
+Preview the proposed deletions for the selected destination. Review the
+revision list and retention thresholds before applying the policy.
+
+```bash
+duplicacy-backup prune --dry-run --verbose --storage onsite-garage homes
+duplicacy-backup prune --dry-run --verbose --storage offsite-storj homes
+sudo duplicacy-backup prune --dry-run --verbose --storage onsite-usb homes
+```
+
+Run only the command for the reviewed repository. The API credentials
+must allow the changes. Reserve `--force` for a deliberate manual override.
+
+```bash
+duplicacy-backup prune --storage onsite-garage homes
+```
+
+```bash
+duplicacy-backup prune --storage offsite-storj homes
+```
+
+```bash
+sudo duplicacy-backup prune --storage onsite-usb homes
+```
+
+### Manual cleanup
+
+`cleanup-storage --dry-run` only prints the planned commands. It does
+not scan chunks. You can simulate cleanup as the operator for either type.
+
+```bash
+duplicacy-backup cleanup-storage --dry-run --storage onsite-garage homes
+duplicacy-backup cleanup-storage --dry-run --storage onsite-usb homes
+```
+
+Use actual cleanup only for exceptional maintenance. Keep other clients
+idle and run one command for the intended repository.
+
+```bash
+duplicacy-backup cleanup-storage --storage onsite-garage homes
+```
+
+```bash
+duplicacy-backup cleanup-storage --storage offsite-storj homes
+```
+
+```bash
+sudo duplicacy-backup cleanup-storage --storage onsite-usb homes
+```
 
 ## Health Checks
 
@@ -61,25 +124,34 @@ reads and verifies the contents with a fresh cache. Allow time for the entire
 retained history and check remote transfer costs first.
 
 ```bash
-# Fast health summary for homes on local filesystem storage onsite-usb
+# Protected local filesystem
 sudo duplicacy-backup health status --storage onsite-usb homes
-
-# Run a doctor check for homes on local filesystem storage onsite-usb
 sudo duplicacy-backup health doctor --storage onsite-usb homes
-
-# Check revision references on a protected local filesystem
 sudo duplicacy-backup health verify --storage onsite-usb homes
 
-# Read and verify the referenced chunk contents
-sudo duplicacy-backup health verify --chunks --storage onsite-usb homes
-
-# Check references on object storage as the operator
+# Remote S3 gateway
 duplicacy-backup health verify --storage offsite-storj homes
+```
 
-# Read all referenced chunks on object storage after checking transfer costs
+Choose one destination for a content check. The remote check can incur
+download charges.
+
+```bash
+duplicacy-backup health verify --chunks --storage onsite-garage homes
+```
+
+```bash
 duplicacy-backup health verify --chunks --storage offsite-storj homes
+```
 
-# Write a JSON verify report for homes on local filesystem storage onsite-usb
+```bash
+sudo duplicacy-backup health verify --chunks --storage onsite-usb homes
+```
+
+Add `--json-summary` to collect a machine-readable report.
+
+```bash
+duplicacy-backup health verify --json-summary --storage onsite-garage homes
 sudo duplicacy-backup health verify --json-summary --storage onsite-usb homes
 ```
 
@@ -100,7 +172,7 @@ logger or privilege problem exits `2`.
 ## Config Commands
 
 ```bash
-# Validate config for homes on storage onsite-usb
+# Validate a protected local filesystem repository
 sudo duplicacy-backup config validate --storage onsite-usb homes
 
 # Explain config for homes on storage offsite-storj
@@ -127,19 +199,24 @@ duplicacy-backup diagnostics --storage offsite-storj --json-summary homes
 ## Restore Drills
 
 ```bash
-# Confirm the selected repository before a restore drill
-duplicacy-backup config explain --storage onsite-usb homes
-sudo duplicacy-backup config validate --storage onsite-usb homes
-sudo duplicacy-backup health status --storage onsite-usb homes
-
-# Guided operator restore
-sudo duplicacy-backup restore select --storage onsite-usb homes
-
-# Start the picker under a known subtree in a large backup
-sudo duplicacy-backup restore select --storage onsite-usb --path-prefix phillipmcmahon/code homes
-
-# Restore from object storage as the operator
+# List, plan or start a guided restore using the S3 API
+duplicacy-backup restore list-revisions --storage onsite-garage homes
+duplicacy-backup restore plan --storage onsite-garage homes
+duplicacy-backup restore select --storage onsite-garage homes
 duplicacy-backup restore select --storage offsite-storj homes
+
+# Protected USB filesystem
+duplicacy-backup restore plan --storage onsite-usb homes
+sudo duplicacy-backup restore list-revisions --storage onsite-usb homes
+sudo duplicacy-backup restore select --storage onsite-usb homes
+```
+
+For a single file, substitute a listed revision and the path within it.
+Use an existing drill root the operator can write to outside the live
+source. Check the destination before confirming the restore.
+
+```bash
+duplicacy-backup restore run --storage onsite-garage --revision 2403 --path docs/readme.md --workspace-root /volume1/restore-drills homes
 ```
 
 At the restore-point prompt, enter the displayed choice number, or type a
@@ -151,6 +228,9 @@ does not recreate DSM ACLs. Review permissions before
 ## Notifications
 
 ```bash
+# Preview the notification settings for the S3 destination
+duplicacy-backup notify test --dry-run --storage onsite-garage homes
+
 # Test label-scoped notification delivery for one storage
 duplicacy-backup notify test --storage onsite-usb homes
 

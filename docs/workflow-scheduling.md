@@ -49,6 +49,35 @@ for the whole binary unless that is an explicit site policy decision. See
 [`privilege-model.md`](privilege-model.md#least-privilege-sudo-for-scheduled-tasks)
 for a generalized sudoers template.
 
+## S3 API tasks
+
+Run these tasks as the operator who owns the config and secrets. Each line
+is a **separate DSM task**. Use the same storage name as in the label TOML.
+The first group uses the local Garage API. Only the backup task needs a
+sudoers entry because it snapshots the source.
+
+```bash
+sudo -n /usr/local/bin/duplicacy-backup backup --storage onsite-garage homes
+/usr/local/bin/duplicacy-backup health status --storage onsite-garage homes
+/usr/local/bin/duplicacy-backup health doctor --storage onsite-garage homes
+/usr/local/bin/duplicacy-backup health verify --storage onsite-garage homes
+/usr/local/bin/duplicacy-backup prune --storage onsite-garage homes
+```
+
+For the remote Storj S3 gateway, use the same privileges.
+
+```bash
+sudo -n /usr/local/bin/duplicacy-backup backup --storage offsite-storj homes
+/usr/local/bin/duplicacy-backup health status --storage offsite-storj homes
+/usr/local/bin/duplicacy-backup health doctor --storage offsite-storj homes
+/usr/local/bin/duplicacy-backup health verify --storage offsite-storj homes
+/usr/local/bin/duplicacy-backup prune --storage offsite-storj homes
+```
+
+Before enabling prune, [preview the policy](cheatsheet.md#prune) for
+that destination and check the proposed deletions. Keep maintenance
+separate from backups. For content checks, see [verification](#monthly-verify-slot).
+
 ## Task Naming
 
 Use a label-first pattern so tasks sort cleanly in DSM:
@@ -99,7 +128,7 @@ plexvideo  -> onsite-usb      -> daily
 
 ### Daily Backup Slot
 
-Use for slower offsite, remote, or object-storage storage.
+Use for slower offsite backups or object storage.
 
 Recommended cadence:
 
@@ -216,12 +245,14 @@ Choose one command per task. These examples use the `homes` label.
 
 ```bash
 # Reference checks
-sudo -n /usr/local/bin/duplicacy-backup health verify --storage onsite-usb homes
+/usr/local/bin/duplicacy-backup health verify --storage onsite-garage homes
 /usr/local/bin/duplicacy-backup health verify --storage offsite-storj homes
+sudo -n /usr/local/bin/duplicacy-backup health verify --storage onsite-usb homes
 
 # Content checks
-sudo -n /usr/local/bin/duplicacy-backup health verify --chunks --storage onsite-usb homes
+/usr/local/bin/duplicacy-backup health verify --chunks --storage onsite-garage homes
 /usr/local/bin/duplicacy-backup health verify --chunks --storage offsite-storj homes
+sudo -n /usr/local/bin/duplicacy-backup health verify --chunks --storage onsite-usb homes
 ```
 
 For local filesystem jobs, match the scheduled arguments exactly in
@@ -263,11 +294,13 @@ Use it only for explicit maintenance when no other client is writing to the
 repository:
 
 ```bash
-# Local filesystem repository
-sudo -n /usr/local/bin/duplicacy-backup cleanup-storage --storage <local-path-storage> <label>
+# Protected local filesystem
+sudo /usr/local/bin/duplicacy-backup cleanup-storage --storage onsite-usb homes
+```
 
-# Object repository or remote mounted filesystem repository
-/usr/local/bin/duplicacy-backup cleanup-storage --storage <object-or-remote-storage> <label>
+```bash
+# S3 API
+/usr/local/bin/duplicacy-backup cleanup-storage --storage onsite-garage homes
 ```
 
 `cleanup-storage --dry-run` is simulation-only: it prints the validation and
@@ -282,7 +315,13 @@ Use it only as an explicit operator decision when safe-prune thresholds are
 intentionally being overridden:
 
 ```bash
-sudo -n /usr/local/bin/duplicacy-backup prune --force --storage <storage> <label>
+# S3 API
+/usr/local/bin/duplicacy-backup prune --force --storage onsite-garage homes
+```
+
+```bash
+# Protected local filesystem
+sudo /usr/local/bin/duplicacy-backup prune --force --storage onsite-usb homes
 ```
 
 ## Operational Notes

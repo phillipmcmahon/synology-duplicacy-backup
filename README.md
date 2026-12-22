@@ -117,13 +117,16 @@ for the non-root default model and the commands that still require root.
 
 ### 3. Create config
 
-The default config location is user-owned:
+The operator owns the config and secrets. The copy commands below assume
+a source checkout. If you installed a release archive, download the
+[example config](https://github.com/phillipmcmahon/synology-duplicacy-backup/blob/main/examples/homes-backup.toml)
+and [example secrets](https://github.com/phillipmcmahon/synology-duplicacy-backup/blob/main/examples/homes-secrets.toml)
+or follow the [quickstart](docs/quickstart.md) to create them by hand.
+Keep only the entries you use and replace the example values.
 
-```text
-$HOME/.config/duplicacy-backup/<label>-backup.toml
-```
-
-Example:
+The default config path is
+`$HOME/.config/duplicacy-backup/<label>-backup.toml`.
+For a new `homes` profile, copy the template from the source checkout.
 
 ```bash
 mkdir -p "$HOME/.config/duplicacy-backup"
@@ -163,6 +166,10 @@ storage = "/volumeUSB1/usbshare/duplicacy/homes"
 location = "remote"
 storage = "/volume1/duplicacy/duplicacy/homes"
 
+[storage.onsite-garage]
+location = "local"
+storage = "minios://garage@storage.example.test/garage/homes"
+
 [storage.offsite-storj]
 location = "remote"
 storage = "s3://gateway.storjshare.io/my-backup-bucket/homes"
@@ -174,46 +181,79 @@ storage = "s3://rustfs.local/my-backup-bucket/homes"
 
 ### 4. Validate and run
 
-For new storage, follow the [initial setup](docs/quickstart.md) with the
-Duplicacy CLI. Use the exact `storage` URL or filesystem path from the config.
-The wrapper uses the Duplicacy snapshot ID `data` for every backup. The label
-`homes` selects the wrapper profile and `onsite-usb` selects a storage entry
-within it. Give each source its own storage directory or object prefix.
-If you already have backups, skip initialisation and check the existing
-revisions with `restore list-revisions`.
+The `homes` label selects the profile. Choose one of its storage entries
+with `--storage`. For a new repository, follow the [quickstart](docs/quickstart.md)
+using the exact storage URL or path and snapshot ID `data`. Give each source
+its own directory or bucket prefix. For an existing repository, skip
+initialisation and check the revisions first. For an empty repository,
+validate the config and [take the first backup](#backup-to-any-destination)
+before checking health or restoring files.
 
-Start with validation and a dry run before scheduling anything:
+#### S3 API access without sudo
+
+Run these commands as the operator. The local Garage service
+(`onsite-garage`) and the remote Storj S3 gateway (`offsite-storj`) both
+use `s3_id` and `s3_secret` from their own `[storage.<name>.keys]` section
+in `homes-secrets.toml`. Use the name you configured throughout.
 
 ```bash
-# Validate the selected local repository storage from the homes config
-sudo duplicacy-backup config validate --storage onsite-usb homes
-
-# Preview a backup without changing storage
-sudo duplicacy-backup backup --storage onsite-usb --dry-run homes
-
-# Run a backup
-sudo duplicacy-backup backup --storage onsite-usb homes
-
-# Check backup freshness and repository status
-sudo duplicacy-backup health status --storage onsite-usb homes
-
-# Gather a redacted support bundle for one label and storage
-duplicacy-backup diagnostics --storage onsite-usb homes
-
-# Start the guided operator restore flow
-sudo duplicacy-backup restore select --storage onsite-usb homes
-sudo duplicacy-backup restore select --storage onsite-usb --path-prefix phillipmcmahon/code homes
-
-# Expert or scripted restore path
-duplicacy-backup restore plan --storage onsite-usb homes
-sudo duplicacy-backup restore list-revisions --storage onsite-usb homes
-sudo duplicacy-backup restore run --storage onsite-usb --revision 2403 --path docs/readme.md --yes homes
+duplicacy-backup config validate --storage onsite-garage homes
+duplicacy-backup health status --storage onsite-garage homes
+duplicacy-backup health doctor --storage onsite-garage homes
+duplicacy-backup health verify --storage onsite-garage homes
+duplicacy-backup restore list-revisions --storage onsite-garage homes
 ```
 
-Keep retention work separate from the first backup. Review the deletion
-plan with `sudo duplicacy-backup prune --dry-run --storage onsite-usb homes`.
-Reserve `cleanup-storage` for exceptional maintenance with other clients
-idle. See [Workflow and scheduling](docs/workflow-scheduling.md).
+For a recovery drill, choose a revision and a file. The operator needs
+write access to the drill folder outside the live source.
+
+```bash
+duplicacy-backup restore select --storage onsite-garage homes
+```
+
+The same checks work offsite. For example, check the references and
+preview retention on the Storj gateway as the operator.
+
+```bash
+duplicacy-backup health verify --storage offsite-storj homes
+duplicacy-backup prune --dry-run --storage offsite-storj homes
+```
+
+#### Protected local filesystem
+
+For `onsite-usb`, reading repository metadata needs `sudo`. You can still
+collect diagnostics and plan a restore as the operator.
+
+```bash
+sudo duplicacy-backup config validate --storage onsite-usb homes
+sudo duplicacy-backup health status --storage onsite-usb homes
+sudo duplicacy-backup health verify --storage onsite-usb homes
+duplicacy-backup diagnostics --storage onsite-usb homes
+duplicacy-backup restore plan --storage onsite-usb homes
+sudo duplicacy-backup restore list-revisions --storage onsite-usb homes
+sudo duplicacy-backup restore select --storage onsite-usb homes
+sudo duplicacy-backup prune --dry-run --storage onsite-usb homes
+```
+
+#### Backup to any destination
+
+Both `backup` and `backup --dry-run` require `sudo` for every destination.
+The wrapper checks source privileges even for a preview. A real backup
+takes a Btrfs snapshot and reads the full source tree. Preview the backup
+first and check the result before running it.
+
+```bash
+sudo duplicacy-backup backup --dry-run --storage onsite-garage homes
+```
+
+```bash
+sudo duplicacy-backup backup --storage onsite-garage homes
+```
+
+For USB, use `sudo duplicacy-backup backup --storage onsite-usb homes`.
+Afterwards, run `health status` for the destination you used. Keep retention
+separate from the backup. See the [operator cheat sheet](docs/cheatsheet.md)
+for prune, manual cleanup, verification and selective restores.
 
 When a root-required command is invoked with normal `sudo` metadata from the
 operator account, default config, secrets, log, state, and lock paths still
@@ -238,6 +278,7 @@ Use the documentation by task:
 | Create the smallest useful first config and backup | [Quickstart](docs/quickstart.md) |
 | Install or upgrade the binary | [Operations](docs/operations.md) |
 | Confirm platform and storage requirements | [Requirements](docs/requirements.md) |
+| Access Garage or the Storj S3 gateway without sudo | [S3 API commands](docs/cheatsheet.md#s3-api-storage) |
 | Run common commands | [Operator cheat sheet](docs/cheatsheet.md) |
 | Diagnose failed runs or confusing status output | [Troubleshooting](docs/troubleshooting.md) |
 | Check exact CLI syntax | [CLI reference](docs/cli.md) |

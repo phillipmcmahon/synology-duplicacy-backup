@@ -12,6 +12,8 @@ clear path without reading internals first.
 | Confirm production assumptions before installing | [Requirements](requirements.md) |
 | Install, upgrade, rollback, or verify release assets | [Operations](operations.md) |
 | Create or review label, storage, health, notification, and secrets config | [Configuration and secrets](configuration.md) |
+| Access local or remote S3 storage without sudo | [S3 API commands](cheatsheet.md#s3-api-storage) |
+| Check which commands require sudo | [Privileges by storage type](privilege-model.md#privileges-by-storage-type) |
 | Run common day-to-day commands | [Operator cheat sheet](cheatsheet.md) |
 | Build Synology Task Scheduler jobs | [Workflow and scheduling](workflow-scheduling.md) |
 | Diagnose failed runs or unclear status output | [Troubleshooting](troubleshooting.md) |
@@ -19,7 +21,6 @@ clear path without reading internals first.
 | Restore onto a replacement NAS | [Restore onto a new NAS](new-nas-restore.md) |
 | Check exact command syntax and flags | [CLI reference](cli.md) |
 | Understand update integrity checks and attestations | [Update trust model](update-trust-model.md) |
-| Understand root, sudo, and repository access rules | [Privilege model](privilege-model.md) |
 
 ## Maintainer Path
 

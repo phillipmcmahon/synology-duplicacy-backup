@@ -342,6 +342,10 @@ verify_warn_after_hours = 336
 location = "local"
 storage = "s3://rustfs.local/my-backup-bucket/homes"
 
+[storage.onsite-garage]
+location = "local"
+storage = "minios://garage@storage.example.test/garage/homes"
+
 [storage.onsite-minio]
 location = "local"
 storage = "minio://garage@192.168.202.24:3900/garage/homes"
@@ -475,6 +479,10 @@ storage value. S3-compatible Duplicacy schemes `s3://`, `s3c://`,
 `minio://`, and `minios://` use `s3_id` and `s3_secret`:
 
 ```toml
+[storage.onsite-garage.keys]
+s3_id = "your-garage-access-key-id"
+s3_secret = "your-garage-secret-access-key"
+
 [storage.onsite-minio.keys]
 s3_id = "your-access-key-id"
 s3_secret = "your-secret-access-key"
@@ -621,6 +629,19 @@ reported as:
 - `Repository Access : Requires sudo`
 - `Repository Access : Invalid (...)`
 
+For an S3 API, run the checks as the operator who owns the secrets file.
+This applies to both `location = "local"` and `location = "remote"`.
+The name after `--storage` must match the config and keys tables. For
+example, `onsite-garage` uses `[storage.onsite-garage]` in the backup TOML
+and `[storage.onsite-garage.keys]` in the secrets TOML.
+
+```bash
+duplicacy-backup config validate --storage onsite-garage homes
+duplicacy-backup health status --storage onsite-garage homes
+duplicacy-backup health doctor --storage onsite-garage homes
+duplicacy-backup health verify --storage onsite-garage homes
+```
+
 `Requires sudo` is expected when validating, checking status, diagnosing, or
 integrity-checking a local filesystem repository from the operator account.
 Backups write local repository chunk and snapshot metadata as root for
@@ -634,10 +655,8 @@ sudo duplicacy-backup health doctor --storage onsite-usb homes
 sudo duplicacy-backup health verify --storage onsite-usb homes
 ```
 
-Remote mounted filesystem repositories continue to validate and verify as the
-operator user because their authority boundary is the mount credentials and
-permissions. Object repositories use the same operator-user model, governed by
-the configured storage credentials.
+For a remote filesystem mount, run the checks as the operator with access
+to the mount. See [privileges by storage type](privilege-model.md#privileges-by-storage-type).
 
 When `config validate` can stat a configured `source_path`, Btrfs source
 validation is mandatory and fails if the path is not on Btrfs or is not a

@@ -253,7 +253,19 @@ The short version is:
 - avoid routine `cleanup-storage`
 - never schedule `prune --force` as a normal recurring task
 
-Example scheduled backup:
+For local or remote S3, choose one command per task. Only the backup task
+needs `sudo -n`. See [S3 API tasks](workflow-scheduling.md#s3-api-tasks)
+for the full schedule and prune guidance.
+
+```bash
+sudo -n /usr/local/bin/duplicacy-backup backup --storage onsite-garage homes
+/usr/local/bin/duplicacy-backup health status --storage onsite-garage homes
+/usr/local/bin/duplicacy-backup health doctor --storage onsite-garage homes
+/usr/local/bin/duplicacy-backup health verify --json-summary --storage onsite-garage homes
+```
+
+For a protected local filesystem, the backup and health tasks need `sudo -n`.
+Match the exact scheduled command in [sudoers](privilege-model.md#least-privilege-sudo-for-scheduled-tasks).
 
 ```bash
 sudo -n /usr/local/bin/duplicacy-backup backup --storage onsite-usb homes
@@ -265,6 +277,7 @@ Allow for the potential cost of reading the entire repository and choose
 a suitable maintenance window.
 
 ```bash
+/usr/local/bin/duplicacy-backup health verify --chunks --storage onsite-garage homes
 sudo -n /usr/local/bin/duplicacy-backup health verify --chunks --storage onsite-usb homes
 ```
 
