@@ -562,7 +562,12 @@ func TestValidatePrunePolicy(t *testing.T) {
 		{name: "keep only", cfg: Config{Prune: "-keep 0:30 -keep 7:14"}},
 		{name: "supported flags", cfg: Config{Prune: "-keep 0:30 -exclusive -exhaustive"}},
 		{name: "missing keep value", cfg: Config{Prune: "-keep"}, want: "missing a retention value"},
-		{name: "bad keep format", cfg: Config{Prune: "-keep thirty"}, want: "must use <age>:<count> format"},
+		{name: "bad keep format", cfg: Config{Prune: "-keep thirty"}, want: "must use <interval>:<age> format"},
+		{name: "blank policy", cfg: Config{Prune: "  "}, want: "must not be blank"},
+		{name: "flags alone", cfg: Config{Prune: "-all"}, want: "at least one -keep"},
+		{name: "zero age", cfg: Config{Prune: "-keep 0:0"}, want: "out of range"},
+		{name: "too large", cfg: Config{Prune: "-keep 4294967296:1"}, want: "out of range"},
+		{name: "misordered", cfg: Config{Prune: "-keep 7:10 -keep 1:30"}, want: "decreasing order"},
 		{name: "unsupported option", cfg: Config{Prune: "-delete 4"}, want: "unsupported option"},
 		{name: "bare value", cfg: Config{Prune: "0:30"}, want: "unexpected bare value"},
 	}

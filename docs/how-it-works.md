@@ -196,6 +196,17 @@ It owns:
 - verify result reconciliation for failed or missing revision integrity results
 - health-specific terminal presentation helpers
 
+The default `health verify` runs `duplicacy -no-script check -persist`.
+Passing revision rows confirm that references resolve. A native error still
+fails the check, even when all the visible revisions have passing rows.
+The report retains any available revision counts.
+
+`health verify --chunks` adds `-chunks` to read chunk contents. The adapter
+streams progress and requires a native completion count without skipped
+cached checks. JSON distinguishes `verification_depth` (`references` or
+`chunks`), `verification_passed` and overall health. Freshness or cadence
+can affect the overall result independently of the data check.
+
 ### Notify package
 
 - [`internal/notify`](../internal/notify)
@@ -207,6 +218,10 @@ It owns:
 - generic notification payload modelling
 - webhook and native `ntfy` delivery
 - notify-test terminal and JSON report shaping
+
+Webhook and `ntfy` requests require a direct HTTP 2xx response. The client
+does not follow redirects, so a login page cannot turn a redirected POST
+into a successful GET.
 
 ### Update package
 
@@ -249,7 +264,7 @@ These packages do focused work and should stay relatively narrow:
 - [`internal/duplicacy`](../internal/duplicacy)
   Prepares and runs Duplicacy commands.
 - [`internal/lock`](../internal/lock)
-  Directory-based PID locking.
+  Kernel-backed advisory locking with diagnostic PID directories.
 - [`internal/logger`](../internal/logger)
   Structured log formatting and log cleanup.
 - [`internal/exec`](../internal/exec)
@@ -297,7 +312,7 @@ operation flags. Workflow projects the parser request into a `RuntimeRequest`
 with one `RuntimeMode`, so backup, prune, and cleanup-storage remain mutually
 exclusive inside the runtime planner:
 
-`cleanup-storage` requests `duplicacy prune -exhaustive -exclusive` as a
+`cleanup-storage` requests `duplicacy -log prune -exhaustive -exclusive` as a
 standalone maintenance step. `prune --force` only affects prune threshold
 enforcement, so these are valid and distinct intents:
 
@@ -305,12 +320,9 @@ enforcement, so these are valid and distinct intents:
 - storage cleanup
 - forced prune
 
-`prune --dry-run` is repository-derived: it runs the safe-prune preview and
-reads snapshot/revision metadata. For local filesystem repositories that means
-the same sudo boundary as real prune. `cleanup-storage --dry-run` is different:
-it is simulation-only and prints the commands without scanning chunks.
-
-Those are still request-level concepts because they describe intent, not machine state.
+`prune --dry-run` reads repository metadata and runs the native preview in
+a private work directory. It has the same local repository permissions as
+a live prune. `cleanup-storage --dry-run` only displays commands.
 
 ### Command registry
 
@@ -362,9 +374,17 @@ keeps diagnostics and restore drill commands out of the runtime executor path:
 `diagnostics` is non-mutating, `restore plan` and `restore list-revisions` are
 read-only, `restore select` is an interactive revision-first guide that can
 inspect or delegate a restore only after explicit confirmation, and
-`restore run` prepares or reuses a drill workspace before executing Duplicacy
-with `-ignore-owner` only inside that workspace. Restore execution prints
-operator progress to stderr while keeping the final report on stdout.
+`restore run` prepares or reuses a drill workspace.
+
+After confirmation the wrapper reads the manifest once per job with
+`duplicacy -no-script cat -r N`. It matches each snapshot-relative path or
+glob against the manifest and stops before transferring files if a selection
+has no matches. It creates the directories, including empty ones, and excludes
+directory metadata from `duplicacy -no-script restore`. The restore uses
+`-ignore-owner` and `-hash`. The wrapper checks the restored entries and sets
+private permissions for inspection. For the matching rules and modes, see the
+[CLI reference](cli.md#restore-commands). Progress goes to stderr and the
+final report goes to stdout.
 
 Local filesystem restore repositories are root-protected OS resources, so
 `restore list-revisions`, `restore select`, and `restore run` require `sudo`
@@ -449,13 +469,15 @@ That identity flows through:
 - machine JSON summaries: `label` plus `storage`
 - repository-phase locking: one lock per label-storage pair
 
-Runtime and health recency updates both use the same state mutation helper:
-load the existing `<label>.<storage>.json` file when present, apply one focused
-mutation, then save the normalised state file back with the standard
-permissions.
+The runtime and health writers serialise each read, modification and save
+under a separate `<label>.<storage>.json.guard` lock. The writer prepares a
+private temporary file, sets its ownership and atomically renames it over
+the old file. Readers can see either complete version. A job that fails
+to obtain the runtime lock cannot overwrite the owner's state.
 
-This lets one source label keep multiple independent destinations without
-forcing revision parity or schedule alignment between them.
+The last verification attempt, the last successful verification and the
+last successful chunk check have separate timestamps. A failed check
+does not advance the success timestamps.
 
 Each storage entry also resolves into a small operational model:
 
@@ -530,7 +552,7 @@ That is an important design rule.
 This checks:
 
 - root execution
-- `duplicacy` availability when backup/prune work is requested
+- `duplicacy` availability for backup, prune and storage cleanup
 - `btrfs` availability when backup work is requested
 
 ### `deriveRuntimePlan`
@@ -572,13 +594,15 @@ It:
 - validates the storage model:
   - storage value
   - deployment location
-Self-update notifications intentionally do not flow through `loadConfig`,
-because update is application maintenance rather than a label/storage
-operation. The update path reads global app config from
-`<config-dir>/duplicacy-backup.toml` when `[update.notify]` is present.
-- builds prune args
+- checks the configured prune policy before deriving runtime prune arguments
 - validates backup thread rules
-- validates btrfs placement for backup mode
+
+The planner checks Btrfs readiness against the configured source and the
+volume containing the planned snapshot. For example, a source under
+`/volume2` needs a working `/volume2`.
+
+Self-update notifications read global app config from
+`<config-dir>/duplicacy-backup.toml` when `[update.notify]` is present.
 
 After this step, the plan is populated with things the executor can use directly:
 
@@ -616,6 +640,8 @@ It:
 - loads the file
 - validates ownership/permissions
 - validates generic storage key values
+- requires both `s3_id` and `s3_secret` for S3-compatible storage, or
+  `storj_key` and `storj_passphrase` for native Storj
 
 The resulting `Secrets` object is attached to the plan.
 
@@ -683,23 +709,20 @@ It should not need to recalculate planning decisions.
 
 ### `Executor.Run`
 
-The rough path is:
+1. Register deferred cleanup, apply this job's log retention and handle any
+   interactive safety prompt.
+2. Connect termination signals to the run context and acquire the target lock.
+3. Print the run header and, in verbose mode, the planned configuration.
+4. Run the selected operation, recording each phase and its result.
+5. Clean up owned paths, finish the report and update local state for a
+   live job that acquired its lock.
+6. Release the target lock, deliver any configured failure notification and
+   print the final status.
 
-1. install signal handler
-2. defer cleanup
-3. log any default-mode notice
-4. clean old logs
-5. acquire lock
-6. print header
-7. print summary
-8. execute operational phases
-9. print success and exit `0`
-
-If any step fails:
-
-- the error is translated by `internal/operator`
-- `exitCode` is set to `1`
-- deferred cleanup still runs
+The executor translates errors through `internal/operator`. Failed or
+incomplete operations return code `1`. The signal handler only requests
+cancellation. The executor waits for the child command to finish before
+cleaning up or releasing its lock.
 
 ## Presentation Layer
 
@@ -796,93 +819,81 @@ With this layer, output consistency has one main owner.
 
 ## Backup Flow
 
-When backup mode is active, the runtime path is roughly:
+The executor holds the label and storage lock throughout the run. It
+takes the source lock for read-only Btrfs snapshot creation, then opens
+the snapshot directory to track ownership. It creates an exclusive private
+work directory, writes Duplicacy preferences and any filter rules, then
+runs `duplicacy -log backup -stats -threads <n>` against the snapshot.
 
-1. planner validates environment and config
-2. executor acquires lock
-3. executor creates a read-only btrfs snapshot
-4. executor creates the Duplicacy work directory
-5. executor writes preferences
-6. executor writes filters when configured
-7. executor fixes work-dir permissions
-8. executor runs `duplicacy backup`
-9. cleanup deletes the snapshot and work directory
-10. lock is released
-
-The actual snapshot and Duplicacy work is delegated to:
-
-- [`internal/btrfs`](../internal/btrfs)
-- [`internal/duplicacy`](../internal/duplicacy)
+[The warning parser](../internal/duplicacy/warnings.go) recognises skipped
+files and unreadable directories even if Duplicacy returns success. It
+reconciles individual warnings with Duplicacy's summary so the same
+omission is counted once. A partial backup can create a revision. The
+wrapper reports failure and includes the counts in JSON and configured
+failure alerts. Expected filter exclusions do not cause a partial result.
 
 ## Prune Flow
 
-When prune mode is active, the runtime path is roughly:
+1. Validate the retention policy and acquire the job lock.
+2. Prepare a private work directory and check access with
+   `duplicacy -no-script list`. The probe avoids listing every file in
+   every revision.
+3. For ordinary prune, lock the repository's local fossil records and copy
+   the numeric collection files into the disposable cache.
+4. Run `duplicacy -no-script prune <policy> -dry-run` and list revisions
+   in the matching scope. The adapter compares snapshot ID and revision
+   pairs so equal revision numbers under different IDs stay distinct.
+5. Reject unrecognised output or inconsistent deletion candidates. Apply
+   the count and percentage limits. The percentage comparison uses integer
+   cross-multiplication to avoid rounding errors.
+6. For `--dry-run`, finish after the preview. Otherwise run
+   `duplicacy -log prune <policy>` if the checks permit it. The
+   [configuration reference](configuration.md#safe-prune-thresholds)
+   describes the limits of `--force`.
 
-1. planner validates environment and config
-2. executor acquires lock
-3. executor prepares Duplicacy setup
-4. executor validates repository access
-5. executor runs safe-prune preview
-6. executor enforces count/percentage thresholds
-7. executor runs policy prune
-8. executor optionally runs storage cleanup
-9. cleanup removes work directory
-10. lock is released
+[Collection handling](../internal/workflow/fossils.go) preserves the
+records needed by later ordinary prune jobs. They live under the profile's
+`state/fossils-<digest>/`, keyed by the SHA-256 of the configured storage
+string. A preview changes only the temporary copy. After an interrupted
+application, the wrapper preserves prior records and saves any new ones it
+can read. It retires missing records only after a successful application.
+Exclusive operations bypass this cache.
 
-The interesting part here is that prune policy is enforced in workflow code, not buried inside the Duplicacy package.
-
-That means:
-
-- Duplicacy package gathers preview data
-- workflow decides whether to continue
-
-This is a good boundary because threshold enforcement is application policy, not a raw command concern.
+`cleanup-storage` is a separate exhaustive, exclusive operation. Prevent
+other clients from writing to the same repository before running it.
+Failed native deletion warnings make maintenance fail and appear as
+`failed_deletions` in the JSON report and configured alert.
 
 ## Cleanup Lifecycle
 
-Cleanup is handled in:
+[Cleanup](../internal/workflow/cleanup.go) runs once under the executor's
+control. The job keeps descriptors open for directories it created. Before
+removal it compares each current path with the recorded directory identity.
+A collision, replacement or source-lock failure leaves the affected path in
+place. Snapshot cleanup reacquires the source lock and uses only
+`btrfs subvolume delete`. If that fails, the job reports the path and leaves
+it for inspection. Recursive removal is confined to the job's own work
+directory.
 
-- [`internal/workflow/cleanup.go`](../internal/workflow/cleanup.go)
-
-It is deliberately idempotent.
-
-That matters because cleanup can run from:
-
-- normal deferred exit
-- error exit
-- signal path
-
-Cleanup currently handles:
-
-- snapshot deletion
-- snapshot directory removal
-- Duplicacy work directory removal
-- lock release
-- final completion output
-
-The executor tracks whether cleanup already ran so it can safely be called more than once.
+[Lock acquisition](../internal/lock/lock.go) takes an advisory lock on a
+stable `.guard` file before publishing the diagnostic PID. A competing job
+cannot take over between directory creation and PID publication. A readable
+PID known to be absent permits stale recovery. Uncertain ownership blocks
+acquisition. Guard files remain on disk after release and must stay in place.
+Each profile coordinates its own jobs. A storage alias, another operator
+profile or a separate host can still point at the same destination.
 
 ## Logging and Output
 
-Logging is handled by:
+[The logger](../internal/logger) keeps daily runtime logs for each label and
+storage in `duplicacy-backup.<label>.<storage>-YYYYMMDD.log`. A retention
+pass matches only that pair's dated logs. Shared historical logs and logs
+from other pairs remain untouched.
 
-- [`internal/logger`](../internal/logger)
-
-Workflow output uses the logger for:
-
-- headers
-- summary lines
-- dry-run command lines
-- streamed subprocess output
-- warnings/errors
-- final result blocks
-
-Current message rules are:
-
-- `internal/operator` owns final operator wording
-- operator-facing messages should be concise and consistent
-- status lines should not force terminal punctuation
-- domain packages should avoid owning final tone/style
+The wrapper sends human-readable progress and final status to standard
+error. `--json-summary` writes one machine-readable report to standard
+output. The report includes preview counts where available and non-zero
+counts for skipped files, skipped directories and failed deletions.
 
 ## Testing Strategy
 

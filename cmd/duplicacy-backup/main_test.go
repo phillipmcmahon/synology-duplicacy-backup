@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -423,6 +424,7 @@ func TestRunRollbackRequestPrivilegeAndSuccess(t *testing.T) {
 }
 
 func TestRunHealthNonRootReachesRealDependencyFailure(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
 	meta := workflow.MetadataForLogDir("duplicacy-backup", "test", "now", t.TempDir())
 	rt := workflow.DefaultEnv()
 	rt.Geteuid = func() int { return 1000 }
@@ -665,7 +667,7 @@ func TestRunWithArgs_HelpFullReturnsZero(t *testing.T) {
 		!strings.Contains(stdout, "health_webhook_bearer_token") ||
 		!strings.Contains(stdout, "health_ntfy_token") ||
 		!strings.Contains(stdout, "health status         Fast read-only health summary for operators and schedulers") ||
-		!strings.Contains(stdout, "health verify         Read-only integrity check across revisions found for the current label") ||
+		!strings.Contains(stdout, "health verify         Check chunk references in the listed revisions") ||
 		!strings.Contains(stdout, "DUPLICACY_BACKUP_CONFIG_DIR") ||
 		!strings.Contains(stdout, "config explain --storage offsite-storj homes") ||
 		!strings.Contains(stdout, "--json-summary           Write a machine-readable command summary to stdout") ||
@@ -1661,7 +1663,7 @@ func TestRunWithArgs_RestorePlanReturnsZero(t *testing.T) {
 			"Executes Restore",
 			"Section: Suggested Commands",
 			"duplicacy init",
-			"duplicacy restore -r <revision> -stats -ignore-owner",
+			"restore run --storage 'onsite-usb' --revision <revision>",
 			"docs/restore-drills.md",
 		} {
 			if !strings.Contains(stdout, token) {
@@ -2147,7 +2149,7 @@ func TestBuildRequest_JSONSummaryHealthFailureInfersRequest(t *testing.T) {
 
 	stdout, stderr := captureOutput(t, func() {
 		result, code := buildRequest([]string{"health", "verify", "--json-summary", "--storage", "offsite-storj"}, meta, rt)
-		if code != 1 {
+		if code != exitCodeHealthUnhealthy {
 			t.Fatalf("buildRequest() code = %d", code)
 		}
 		if result != nil {
@@ -2302,4 +2304,124 @@ func TestBuildRequest_JSONSummaryParseFailureDoesNotRequireLogger(t *testing.T) 
 	if !strings.Contains(stdout, `"result": "failed"`) {
 		t.Fatalf("stdout = %q", stdout)
 	}
+}
+
+func TestPreflightHealthFailures(t *testing.T) {
+	for _, reason := range []string{"missing storage", "DSM refusal", "root profile"} {
+		t.Run(reason, func(t *testing.T) {
+			withTestGlobals(t, func() {
+				args := []string{"health", "verify", "--chunks", "homes"}
+				if reason != "missing storage" {
+					args = append(args, "--storage", "onsite")
+				}
+				switch reason {
+				case "DSM refusal":
+					isSynologyDSM = func() bool { return false }
+				case "root profile":
+					t.Setenv("SUDO_USER", "")
+					t.Setenv("SUDO_UID", "")
+				}
+				for _, asJSON := range []bool{false, true} {
+					if asJSON {
+						args = append(args, "--json-summary")
+					}
+					var code int
+					out, diag := captureOutput(t, func() { code = runWithArgs(args) })
+					if code != exitCodeHealthUnhealthy || !strings.Contains(diag, "[ERRO]") {
+						t.Fatalf("exit %d, stderr %q", code, diag)
+					}
+					if !asJSON {
+						if strings.TrimSpace(out) != "" {
+							t.Errorf("unexpected stdout %q", out)
+						}
+						continue
+					}
+					var report struct {
+						Status  string
+						Depth   string `json:"verification_depth"`
+						Started *bool  `json:"verification_started"`
+						Cache   string `json:"verification_cache"`
+						Check   string `json:"check_type"`
+					}
+					if err := json.Unmarshal([]byte(out), &report); err != nil || report.Status != "unhealthy" || report.Check != "verify" || report.Depth != "chunks" || report.Started == nil || *report.Started || report.Cache != "" {
+						t.Fatalf("invalid failure report %q: %v", out, err)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestMissingNotifyMessageNeverDispatches(t *testing.T) {
+	withTestGlobals(t, func() {
+		old := handleNotifyCommand
+		t.Cleanup(func() { handleNotifyCommand = old })
+		handleNotifyCommand = func(*workflow.Request, workflow.Metadata, workflow.Env) (string, error) {
+			t.Fatal("attempted to send a notification")
+			return "", nil
+		}
+		var code int
+		_, diag := captureOutput(t, func() {
+			code = runWithArgs([]string{"notify", "test", "--storage", "onsite", "--message", "--dry-run", "homes"})
+		})
+		if code == 0 || !strings.Contains(diag, "--message requires a value") {
+			t.Fatalf("exit %d stderr %q", code, diag)
+		}
+	})
+}
+
+func TestPrunePreviewRunsOnlyReadOnlyCommands(t *testing.T) {
+	withTestGlobals(t, func() {
+		dir := t.TempDir()
+		t.Setenv("PATH", dir)
+		t.Setenv("XDG_STATE_HOME", dir)
+		t.Setenv("TMPDIR", dir)
+		t.Setenv("TRACE", filepath.Join(dir, "trace"))
+		script := `#!/bin/sh
+set -eu
+printf '%s\n' "$*" >>"$TRACE"
+[ -f .duplicacy/preferences ] || exit 50
+case "$*" in
+  "-no-script list")
+    [ -z "$FAIL_LIST" ] || exit 51
+    printf 'Snapshot data revision 1 created at 2026-01-01 00:00\nSnapshot data revision 2 created at 2026-09-01 00:00\n'
+    ;;
+  "-no-script prune -keep 0:365 -dry-run")
+    echo "Deleting snapshot data at revision 1"
+    ;;
+  *) exit 52 ;;
+esac
+`
+		if err := os.WriteFile(filepath.Join(dir, "duplicacy"), []byte(script), 0755); err != nil {
+			t.Fatal(err)
+		}
+		writeConfig(t, dir, "homes", localConfigBody("homes", dir, 0, "-keep 0:365"))
+		run := func(action string, wantCode int) string {
+			t.Helper()
+			var code int
+			out, diag := captureOutput(t, func() {
+				code = runWithArgs([]string{action, "--storage", "onsite-usb", "--dry-run", "--config-dir", dir, "--json-summary", "homes"})
+			})
+			if code != wantCode {
+				t.Fatalf("%s exit %d stdout %s stderr %s", action, code, out, diag)
+			}
+			return out
+		}
+		t.Setenv("FAIL_LIST", "")
+		out := run("prune", 0)
+		var report struct {
+			Deletes int `json:"preview_deletes"`
+			Total   int `json:"preview_total_revisions"`
+		}
+		if err := json.Unmarshal([]byte(out), &report); err != nil || report.Deletes != 1 || report.Total != 2 {
+			t.Fatalf("preview %q: %v", out, err)
+		}
+		run("cleanup-storage", 0)
+		trace, err := os.ReadFile(filepath.Join(dir, "trace"))
+		if err != nil || strings.Count(string(trace), "\n") != 3 || strings.Count(string(trace), "-no-script list") != 2 || strings.Count(string(trace), " -dry-run") != 1 {
+			t.Fatalf("unexpected native calls: %q, %v", trace, err)
+		}
+		t.Setenv("FAIL_LIST", "1")
+		run("prune", 1)
+	})
 }

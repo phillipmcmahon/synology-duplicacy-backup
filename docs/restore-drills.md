@@ -32,10 +32,47 @@ storage, are root-protected by design. Use `sudo` for `restore select`,
 command is invoked through `sudo` from the operator account, the tool repairs
 the drill workspace ownership back to the operator so restored data remains
 inspectable.
-Restore drills also run Duplicacy with `-ignore-owner`, so stored UID/GID
-metadata is not replayed into the workspace. The drill workspace is for
-content inspection and deliberate manual copy-back, not for proving live
-ownership restoration.
+
+## Synology permissions in the drill workspace
+
+A directory can show `d---------+` on DSM and still grant access through
+an inherited Synology ACL. Applying the numeric mode alone in a Linux
+workspace can prevent even the owner from opening the next directory.
+
+Use `restore run` or `restore select` for an inspectable copy. After you
+confirm the operation the wrapper reads the revision manifest once with
+`duplicacy -no-script cat -r N`. It creates the selected directories,
+including empty ones, and any required parents. Duplicacy restores file
+data and symbolic links with `-ignore-owner` and `-hash`. Listing, manifest
+reads and restores use `-no-script` to disable Duplicacy hooks. The wrapper
+excludes directory metadata from this step, then applies the recorded
+modification times to selected directories and checks file access.
+
+- Restored directories use `0700`. Ordinary files use `0600`, or `0700`
+  if the archive records the owner execute bit. Files and directories in
+  the drill are for inspection. These permissions do not recreate DSM ACLs.
+- The operator-managed parent of the job keeps its existing permissions.
+  The job folder and its reserved `.duplicacy` directory use `0700`.
+  The `.duplicacy/preferences` file uses `0600`. A confirmed retry checks
+  the repository and storage first, then reapplies those three modes.
+  It leaves credential bytes unchanged. A dry run does not repair modes.
+- Use a fresh job for each drill. To retry, use a workspace prepared for
+  the same storage and repository. Use a new job if a revision number has
+  been reused after pruning, since an old job may contain cached metadata.
+  A conflicting file, an unsafe link in
+  a parent path, or a failed download stops the restore. The wrapper never
+  requests `-overwrite` or `-delete`.
+- `--path` accepts a relative path or a glob. The wildcard `*` spans
+  subdirectories and `?` matches one character. Quote patterns such as
+  `'music/2Band/*'`. Filter directives and external filter files are
+  not interpreted. An unmatched selection fails before data transfer.
+  Dry runs show the command without checking for matches.
+
+For a DSM check, select a known revision and an artist directory with at
+least one album. Use your normal account for object storage. In the
+reported workspace check the artist, the album and a file. Compare a
+restored track with a known good copy of the same revision. An interrupted
+or failed run may leave partial data, so check the final result too.
 
 Create the parent `--workspace-root` yourself first, preferably as a Synology
 shared folder when DSM visibility matters. The tool preserves that parent
@@ -58,18 +95,25 @@ The picker sits on top of the explicit commands rather than replacing them.
 That keeps emergency procedures copyable and avoids hidden live-data actions.
 
 `restore list-revisions` uses a temporary workspace by default.
-If you pass `--workspace`, it must already contain `.duplicacy/preferences`;
-the listing commands will not create or rewrite persistent workspace
-preferences.
+If you pass `--workspace`, the job must already contain
+`.duplicacy/preferences`. Before reading revisions from an existing job,
+the wrapper checks the repository path, storage, preference name and
+snapshot ID. Listing leaves credential bytes and permissions unchanged.
 
-`restore select` is a guided front end, not a second restore model. It refuses
-non-interactive use, presents restore points, offers inspect-only or restore
-actions, and uses a simple tree picker for selective restores. For restore
-actions, it prints the exact `restore run` commands, asks for confirmation,
-and then delegates to `restore run`. Multiple selected paths become multiple
-explicit `restore run` commands into the same drill workspace. The picker is
-convenience; the command model is the contract. It still never copies data
-back to the live source.
+`restore select` reads the manifest for inspection and selection so
+symbolic links and empty directories appear alongside files. Selecting
+every visible entry keeps the scope of the visible tree. To restore the
+whole revision, use action 2 without `--path-prefix`. The picker shows
+paths until you leave it. The final review shows the actual workspace
+and replayable commands before you confirm.
+
+The wrapper removes duplicate and nested selections, checks them against
+one manifest after confirmation and runs each distinct path separately.
+If a transfer fails or you interrupt it, the report identifies the
+incomplete path. The wrapper tries to make new regular files readable and
+to preserve permissions on existing files. It skips unsafe links and
+replacements and reports any repair failure. Avoid concurrent changes to a
+job. Inspect the result before retrying or copying anything back.
 
 Use `q` to cancel at restore-select text prompts or inside the tree picker.
 Answering no at the final confirmation exits without restoring. `Ctrl-C`
@@ -99,14 +143,17 @@ sudo duplicacy-backup restore list-revisions --storage onsite-usb homes
 sudo duplicacy-backup restore run --storage onsite-usb --revision <revision> --yes homes
 ```
 
-`restore plan` shows the same `Storage` value as `config explain`, the
-recommended drill workspace, and the Duplicacy commands that sit underneath
-the wrapper. `restore run` creates or reuses the separate workspace and writes
-`.duplicacy/preferences` there before restoring. For repositories created by
-this tool, the Duplicacy snapshot ID is `data`.
+`restore plan` shows the resolved storage, the suggested job folder and
+commands for listing and restoring. Use its wrapper commands for a full
+or selective drill. Replace the placeholders and check the destination
+first because the examples include `--yes`.
 
-If the selected storage backend needs credentials, `restore run` writes the
-storage keys from the label secrets file into the drill workspace preferences.
+For a new workspace, `restore run` writes `.duplicacy/preferences` using
+snapshot ID `data` and, where needed, keys from the label secrets file.
+For a prepared workspace, it checks the existing preferences. Use a fresh
+workspace if you changed credentials or moved the job folder. Keep the
+preferences private and exclude them from any copy back to the live share.
+
 For a fully manual Duplicacy drill, use Duplicacy's normal password and key
 handling. The same key names used in `[storage.<name>.keys]`, such as `s3_id`
 and `s3_secret`, are the keys Duplicacy expects.
@@ -371,59 +418,71 @@ matter, and record the revision that was successfully restored.
 
 ## Selective Restore Drill
 
-Duplicacy restore accepts command-line patterns, so you can restore one file
-or a directory subtree into the drill workspace:
+Pass a quoted file name or glob relative to the snapshot root. For a
+single file or an entire subtree, respectively, use commands like these.
 
 ```bash
-sudo duplicacy-backup restore run \
-  --storage onsite-usb \
-  --revision <revision> \
-  --path "relative/file/or/pattern" \
-  --yes \
-  homes
+sudo duplicacy-backup restore run --storage onsite-usb --revision 2403 --path 'phillipmcmahon/Documents/tax.pdf' --yes homes
+sudo duplicacy-backup restore run --storage onsite-usb --revision 2403 --path 'phillipmcmahon/Music/*' --yes homes
 ```
 
-Examples:
+The glob matches the entire path. Both `*` and `?` can match a slash.
+Leave off the live NAS prefix such as `/volume1/homes/`. Omit `--path`
+only when you want the full revision. Blank `--path` or `--path-prefix`
+values are rejected. In a single-quoted `--path`, use `\*`, `\?` and
+`\\` to match a literal asterisk, question mark or backslash. For example,
+`--path 'Band\?/*'` selects only the directory named `Band?`.
+Use the name directly with `--path-prefix 'Band?'` or the picker.
 
-```bash
-sudo duplicacy-backup restore run --storage onsite-usb --revision 2403 --path "phillipmcmahon/Documents/tax.pdf" --yes homes
-sudo duplicacy-backup restore run --storage onsite-usb --revision 2403 --path "phillipmcmahon/Music/*" --yes homes
-```
+If a filename or a symbolic link target contains the replacement
+character U+FFFD, the manifest cannot distinguish it from an invalid byte
+sequence. Select an unaffected subtree. A matching ambiguous name stops
+the drill before transfer. For future revisions, correct the source name
+and take another backup.
 
-Use paths relative to the snapshot root, not absolute NAS paths. For example,
-use `phillipmcmahon/Documents/tax.pdf`, not
-`/volume1/homes/phillipmcmahon/Documents/tax.pdf`.
-
-For a directory subtree, pass a Duplicacy pattern such as
-`phillipmcmahon/code/*`. The picker can select a directory subtree for you:
-move to the directory in the tree and toggle it with `Space`.
-
-For several files or subtrees, keep toggling the items you want before
-pressing `g`. The generated output remains explicit: one `restore run`
-command is produced for each selected path or pattern.
+If a script previously passed Duplicacy filters to `--path`, replace them
+with relative paths or globs. For example, replace `'i:^docs/.*$'` with
+`'docs/*'`. The wrapper treats prefixes such as `i:`, `e:`, `+`, `-` and
+`@` as path text. To choose several subtrees, press `Space` on each in
+the picker and press `g` to review the commands before confirmation.
 
 ## Copy Back Deliberately
 
-Only copy data back after you have inspected the restored files and confirmed
-the storage location. Start with `rsync --dry-run`:
+The wrapper stops at the drill workspace. Check the restore result and
+open representative files before copying anything. Choose the specific
+file or subtree. Never copy the whole job, which contains storage
+credentials. Run the preview and any subsequent copy as the same account.
 
 ```bash
-rsync -a --dry-run \
-  /volume1/restore-drills/homes-onsite-usb-20260424-070000-rev3/phillipmcmahon/Documents/tax.pdf \
-  /volume1/homes/phillipmcmahon/Documents/tax.pdf
+src='/volume1/restore-drills/homes-onsite-usb-20260424-070000-rev3/phillipmcmahon/Documents/tax.pdf'
+dst='/volume1/homes/phillipmcmahon/Documents/tax.pdf'
+rsync -rt --dry-run --checksum --itemize-changes -- "$src" "$dst"
 ```
 
-If the dry run shows exactly what you expect, repeat without `--dry-run`:
+Review each proposed change. The checksum comparison reads matching-size
+files and detects differences even if their timestamps are identical. To
+copy only after review, repeat the same command without `--dry-run`.
+For a directory, a trailing slash on the source selects its contents.
 
-```bash
-sudo rsync -a \
-  /volume1/restore-drills/homes-onsite-usb-20260424-070000-rev3/phillipmcmahon/Documents/tax.pdf \
-  /volume1/homes/phillipmcmahon/Documents/tax.pdf
-```
+- **Symbolic links** are skipped by `-rt`. Review links and targets in the
+  selected tree first. If the destination needs the links, add
+  `--links --safe-links` to the preview and review it again. This copies
+  links as links and skips absolute targets and targets outside the
+  transfer tree. Avoid `--copy-links`, which follows the link targets.
+- **Permissions** need a separate check. These options do not request
+  preservation of owner, group, ACLs or permission bits. Existing files
+  normally keep their permissions. A new file or directory can still
+  receive the restrictive drill mode, subject to the receiving account's
+  umask and the destination's default ACL. The preview cannot prove DSM
+  inheritance.
+- **After copying**, check the owner and effective ACL in DSM File Station.
+  Verify that the intended account can open the result, including the
+  media service account when applicable. Use the destination share's ACL
+  policy for corrections. Avoid recursive permission changes on the live
+  share.
 
-For directory restores, be careful with trailing slashes and always dry-run
-first. After copying back, validate application-level behaviour rather than
-assuming a file-level copy is sufficient.
+See the [rsync manual](https://download.samba.org/pub/rsync/rsync.1)
+for `--checksum`, `--perms`, `--links` and `--safe-links`.
 
 ## Drill Checklist
 
@@ -444,7 +503,7 @@ assuming a file-level copy is sufficient.
 ## Current Boundary
 
 `duplicacy-backup restore run` prepares or reuses a drill workspace and
-executes `duplicacy restore -ignore-owner` only inside that workspace. It
+runs the filtered restore only inside that workspace. It
 refuses to use the live source path, refuses source-child workspaces, and does
 not copy restored data back. That keeps the wrapper useful for actual restore
 drills without turning it into an unreviewed live-data mutation tool.

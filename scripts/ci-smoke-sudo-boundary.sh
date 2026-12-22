@@ -38,8 +38,14 @@ fi
 
 backup_output="$(env -u XDG_CONFIG_HOME -u XDG_STATE_HOME SUDO_USER="$OPERATOR_USER" SUDO_UID="$operator_uid" SUDO_GID="$operator_gid" HOME=/root duplicacy-backup backup --storage "$STORAGE" --dry-run homes 2>&1)"
 printf '%s\n' "$backup_output"
-printf '%s\n' "$backup_output" | grep -F "duplicacy backup -stats -threads 1" >/dev/null
+printf '%s\n' "$backup_output" | grep -F "duplicacy -log backup -stats -threads 1" >/dev/null
 printf '%s\n' "$backup_output" | grep -F "Success" >/dev/null
 if printf '%s\n' "$backup_output" | grep -F "/root/.config/duplicacy-backup" >/dev/null; then
     ci_fail "sudo backup resolved the root profile instead of the operator profile"
 fi
+
+# The preview executes the stub's list and prune commands against a temporary repository.
+prune_output="$(env -u XDG_CONFIG_HOME -u XDG_STATE_HOME SUDO_USER="$OPERATOR_USER" SUDO_UID="$operator_uid" SUDO_GID="$operator_gid" HOME=/root PATH="/usr/local/bin:$PATH" duplicacy-backup prune --storage "$STORAGE" --dry-run --json-summary homes)"
+printf '%s\n' "$prune_output"
+printf '%s\n' "$prune_output" | grep -E '"preview_deletes":[[:space:]]*1[,}]' >/dev/null
+printf '%s\n' "$prune_output" | grep -E '"preview_total_revisions":[[:space:]]*2[,}]' >/dev/null

@@ -325,7 +325,7 @@ func TestRunBackup_UsesRunner(t *testing.T) {
 	if inv.Cmd != "duplicacy" {
 		t.Errorf("cmd = %q, want duplicacy", inv.Cmd)
 	}
-	if inv.Args[0] != "backup" {
+	if inv.Args[0] != "-log" || inv.Args[1] != "backup" {
 		t.Errorf("args[0] = %q, want backup", inv.Args[0])
 	}
 }
@@ -619,7 +619,7 @@ func TestListRevisionFilesAndRestoreRevision(t *testing.T) {
 	if err != nil || output != "full restore\n" {
 		t.Fatalf("RestoreRevisionContext(nil) output=%q err=%v", output, err)
 	}
-	if got := strings.Join(mock.Invocations[0].Args, " "); got != "list -files -r 42" {
+	if got := strings.Join(mock.Invocations[0].Args, " "); got != "-no-script list -files -r 42" {
 		t.Fatalf("list args = %q", got)
 	}
 	if got := strings.Join(mock.Invocations[1].Args, " "); got != "restore -r 42 -stats -- path/with spaces.txt" {
@@ -785,7 +785,7 @@ func TestRunCleanupStorage_UsesRunner(t *testing.T) {
 		t.Fatalf("expected 1 invocation, got %d", len(mock.Invocations))
 	}
 	inv := mock.Invocations[0]
-	if inv.Args[0] != "prune" || inv.Args[1] != "-exhaustive" {
+	if inv.Args[0] != "-log" || inv.Args[1] != "prune" || inv.Args[2] != "-exhaustive" {
 		t.Errorf("unexpected args: %v", inv.Args)
 	}
 }
@@ -1320,7 +1320,7 @@ func TestListRevisionFiles_RunsDuplicacyListFilesForRevision(t *testing.T) {
 		t.Fatalf("invocations = %#v", mock.Invocations)
 	}
 	invocation := mock.Invocations[0]
-	if invocation.Cmd != "duplicacy" || invocation.Dir != s.DuplicacyRoot || strings.Join(invocation.Args, " ") != "list -files -r 2403" {
+	if invocation.Cmd != "duplicacy" || invocation.Dir != s.DuplicacyRoot || strings.Join(invocation.Args, " ") != "-no-script list -files -r 2403" {
 		t.Fatalf("invocation = %#v", invocation)
 	}
 }
@@ -1400,8 +1400,8 @@ func TestCheckVisibleRevisions_ParsesPassAndFailResults(t *testing.T) {
 	})
 
 	results, output, err := s.CheckVisibleRevisions()
-	if err != nil {
-		t.Fatalf("CheckVisibleRevisions() error = %v", err)
+	if err == nil {
+		t.Fatal("lost non-zero native exit after parsing rows")
 	}
 	if len(results) != 2 {
 		t.Fatalf("len(results) = %d, want 2", len(results))

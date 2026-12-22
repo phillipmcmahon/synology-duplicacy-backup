@@ -51,12 +51,16 @@ func FilterPaths(paths []string, pathPrefix string) ([]string, error) {
 	var filtered []string
 	seen := map[string]bool{}
 	for _, path := range paths {
+		directory := strings.HasSuffix(path, "/")
 		path, err := cleanRelativePath(path)
 		if err != nil {
 			return nil, err
 		}
 		if prefix != "" && path != prefix && !strings.HasPrefix(path, prefix+"/") {
 			continue
+		}
+		if directory {
+			path += "/"
 		}
 		if seen[path] {
 			continue
@@ -69,7 +73,6 @@ func FilterPaths(paths []string, pathPrefix string) ([]string, error) {
 }
 
 func cleanRelativePath(value string) (string, error) {
-	value = strings.TrimSpace(value)
 	if value == "" {
 		return "", nil
 	}

@@ -1,7 +1,9 @@
 package workflow
 
 import (
+	"fmt"
 	"os"
+	"syscall"
 
 	"github.com/phillipmcmahon/synology-duplicacy-backup/internal/btrfs"
 )
@@ -11,115 +13,106 @@ func (e *Executor) cleanup() {
 		return
 	}
 	e.cleanedUp = true
-
 	if e.plan.Request.Verbose && e.cleanupHasDetails() {
 		e.view.PrintPhase("Cleanup")
 	}
 	e.cleanupSnapshot()
 	e.cleanupWorkRoot()
-	e.releaseTargetLock()
 
 	if e.report != nil {
 		e.report.CompleteRun(e.exitCode, e.report.FailureMessage, e.rt.Now())
 	}
-	if e.exitCode != 0 {
-		e.maybeSendFailureNotification()
-	}
-	if !e.plan.Request.DryRun {
+	if e.targetLockAcquired && !e.plan.Request.DryRun {
 		if err := updateRunState(e.meta, e.plan, e.report, e.lastBackupRevision); err != nil {
 			e.log.Warn("%s", statusLinef("Failed to update local run state: %v", err))
 		}
+	}
+	e.releaseTargetLock()
+	if e.exitCode != 0 {
+		e.maybeSendFailureNotification()
 	}
 	e.view.PrintCompletion(e.exitCode, e.startedAt)
 	e.log.Close()
 }
 
 func (e *Executor) cleanupHasDetails() bool {
-	if e.plan.Request.NeedsSnapshot {
-		if _, err := os.Stat(e.plan.Paths.SnapshotTarget); err == nil {
-			return true
-		}
-	}
+	return e.ownedSnapshot != nil || e.ownedWorkRoot != nil
+}
 
-	workRoot := e.plan.Paths.WorkRoot
-	if e.dup != nil {
-		workRoot = e.dup.WorkRoot
-	}
-	if _, err := os.Stat(workRoot); err == nil {
-		return true
-	}
+// Keep a descriptor open to pin the original inode until cleanup. The planned
+// pathname alone never establishes ownership.
+func openOwnedDirectory(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+}
 
-	return false
+func checkOwnedDirectory(dir *os.File, path string) error {
+	original, err := dir.Stat()
+	if err != nil {
+		return err
+	}
+	current, err := os.Lstat(path)
+	if err != nil || dir.Name() != path || !os.SameFile(original, current) {
+		return fmt.Errorf("refusing to remove a changed path %s", path)
+	}
+	return nil
+}
+
+func (e *Executor) cleanupFailed(err error) {
+	if e.exitCode == 0 {
+		e.fail(err)
+	} else {
+		e.log.Warn("%v", err)
+	}
 }
 
 func (e *Executor) cleanupSnapshot() {
-	if !e.plan.Request.NeedsSnapshot {
+	if e.plan.Request.NeedsSnapshot && e.plan.Request.DryRun {
+		e.log.PrintLine("Snapshot", e.plan.Paths.SnapshotTarget)
+		e.log.DryRun("%s", e.cmds.SnapshotDelete())
 		return
 	}
-
-	releaseSource := func() {}
-	if e.sourceLock != nil {
-		if err := e.sourceLock.Acquire(); err != nil {
-			e.log.Warn("%s", statusLinef("Failed to acquire source lock for snapshot cleanup: %v", err))
-		} else {
-			releaseSource = func() { _ = e.sourceLock.Release() }
-		}
+	dir := e.ownedSnapshot
+	if dir == nil {
+		return
 	}
-	defer releaseSource()
-
-	if _, err := os.Stat(e.plan.Paths.SnapshotTarget); err == nil {
-		if e.plan.Request.Verbose {
-			e.log.PrintLine("Snapshot", e.plan.Paths.SnapshotTarget)
+	e.ownedSnapshot = nil
+	defer dir.Close()
+	target := e.plan.Paths.SnapshotTarget
+	err := e.withSourceLock(func() error {
+		if err := checkOwnedDirectory(dir, target); err != nil {
+			return err
 		}
-		if e.plan.Request.DryRun {
-			e.log.DryRun("%s", e.cmds.SnapshotDelete())
-		} else if delErr := btrfs.DeleteSnapshot(e.runner, e.plan.Paths.SnapshotTarget, false); delErr != nil {
-			e.log.Warn("%s", statusLinef("Failed to delete subvolume %s: %v", e.plan.Paths.SnapshotTarget, delErr))
-		} else if e.plan.Request.Verbose {
-			e.log.PrintLine("Snapshot", "Removed")
-		}
-	}
-
-	if _, err := os.Stat(e.plan.Paths.SnapshotTarget); err == nil {
-		if e.plan.Request.Verbose {
-			e.log.PrintLine("Snapshot Dir", e.plan.Paths.SnapshotTarget)
-		}
-		if e.plan.Request.DryRun {
-			e.log.DryRun("rm -rf %s", e.plan.Paths.SnapshotTarget)
-		} else if rmErr := os.RemoveAll(e.plan.Paths.SnapshotTarget); rmErr != nil {
-			e.log.Warn("%s", statusLinef("Failed to remove snapshot directory %s: %v", e.plan.Paths.SnapshotTarget, rmErr))
-		}
+		// Only a subvolume delete is valid here. Leave failures intact.
+		return btrfs.DeleteSnapshot(e.runner, target, false)
+	})
+	if err != nil {
+		e.cleanupFailed(NewMessageError("Snapshot cleanup failed at %s: %v", target, err))
+	} else if e.plan.Request.Verbose {
+		e.log.PrintLine("Snapshot", "Removed")
 	}
 }
 
 func (e *Executor) cleanupWorkRoot() {
-	workRoot := e.plan.Paths.WorkRoot
-	if e.dup != nil {
-		workRoot = e.dup.WorkRoot
-	}
-	if _, err := os.Stat(workRoot); err != nil {
-		return
-	}
-
-	if e.plan.Request.Verbose {
-		e.log.PrintLine("Work Dir", workRoot)
-	}
-	if e.plan.Request.DryRun {
-		e.log.DryRun("%s", e.cmds.WorkDirRemove(workRoot))
-		return
-	}
-
-	if e.dup != nil {
-		if err := e.dup.Cleanup(); err != nil {
-			e.log.Warn("%s", statusLinef("Failed to remove work directory: %v", err))
-		} else if e.plan.Request.Verbose {
-			e.log.PrintLine("Work Dir", "Removed")
+	path := e.plan.Paths.WorkRoot
+	if e.plan.Request.DryRun && !e.plan.Request.DoPrune {
+		if e.plan.Request.Verbose {
+			e.log.PrintLine("Work Dir", path)
 		}
+		e.log.DryRun("%s", e.cmds.WorkDirRemove(path))
 		return
 	}
-
-	if err := os.RemoveAll(workRoot); err != nil {
-		e.log.Warn("%s", statusLinef("Failed to remove work directory %s: %v", workRoot, err))
+	dir := e.ownedWorkRoot
+	if dir == nil {
+		return
+	}
+	e.ownedWorkRoot = nil
+	defer dir.Close()
+	if err := checkOwnedDirectory(dir, path); err != nil {
+		e.cleanupFailed(err)
+		return
+	}
+	if err := os.RemoveAll(path); err != nil {
+		e.cleanupFailed(NewMessageError("Failed to remove work directory %s: %v", path, err))
 	} else if e.plan.Request.Verbose {
 		e.log.PrintLine("Work Dir", "Removed")
 	}
@@ -127,6 +120,9 @@ func (e *Executor) cleanupWorkRoot() {
 
 func (e *Executor) releaseTargetLock() {
 	if e.targetLockAcquired && e.targetLock != nil {
-		e.targetLock.Release()
+		if !e.targetLock.Release() {
+			e.log.Warn("Could not release target lock %s", e.targetLock.Path)
+		}
+		e.targetLockAcquired = false
 	}
 }

@@ -1,13 +1,15 @@
 // Package lock provides directory-based PID locking for concurrency control.
-// It uses mkdir atomicity to prevent concurrent backup runs for the same label.
+// A stable advisory lock protects the lifetime of each diagnostic PID directory.
 package lock
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	apperrors "github.com/phillipmcmahon/synology-duplicacy-backup/internal/errors"
 )
@@ -15,7 +17,7 @@ import (
 var (
 	lockMkdirAll  = os.MkdirAll
 	lockMkdir     = os.Mkdir
-	lockRemoveAll = os.RemoveAll
+	lockRemoveAll = removePIDDirectory
 	lockReadFile  = os.ReadFile
 	lockWriteFile = os.WriteFile
 	lockStat      = os.Stat
@@ -31,6 +33,7 @@ type Lock struct {
 	ownerUID int
 	ownerGID int
 	hasOwner bool
+	guard    *os.File
 }
 
 type Status struct {
@@ -84,6 +87,41 @@ func newLock(lockParent, lockName string) *Lock {
 	}
 }
 
+// Guard holds an advisory lock until the caller closes the returned file.
+// The sidecar inode must remain in place across all acquisitions, including
+// stale PID recovery. State writers wait, whereas jobs refuse contention.
+func Guard(path string, uid, gid int, hasOwner, wait bool) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return nil, err
+	}
+	mode := syscall.LOCK_EX
+	if !wait {
+		mode |= syscall.LOCK_NB
+	}
+	for {
+		err = syscall.Flock(int(f.Fd()), mode)
+		if !errors.Is(err, syscall.EINTR) {
+			break
+		}
+	}
+	if err == nil && hasOwner {
+		err = f.Chown(uid, gid)
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func removePIDDirectory(path string) error {
+	if err := os.Remove(filepath.Join(path, "pid")); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return os.Remove(path)
+}
+
 // Acquire attempts to acquire the lock. Returns an error if another process
 // holds it, or removes stale locks and retries.
 func (l *Lock) Acquire() error {
@@ -95,59 +133,72 @@ func (l *Lock) Acquire() error {
 		return err
 	}
 
-	// Try to create the lock directory atomically
-	if err := lockMkdir(l.Path, 0755); err == nil {
-		if err := l.chownPath(l.Path); err != nil {
-			return err
-		}
-		return l.writePID()
-	} else if !os.IsExist(err) {
-		return apperrors.NewLockError("create", fmt.Errorf("failed to create lock directory: %w", err), "path", l.Path)
+	guard, err := Guard(l.Path+".guard", l.ownerUID, l.ownerGID, l.hasOwner, false)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return apperrors.NewLockError("held", fmt.Errorf("another backup is already running"))
 	}
-
-	// Lock exists - check if the holder is still running
-	existingPID, err := l.readPID()
-	if err == nil && existingPID > 0 {
-		if processExists(existingPID) {
-			return apperrors.NewLockError("held", fmt.Errorf("another backup is already running (PID: %d)", existingPID), "pid", strconv.Itoa(existingPID))
-		}
+	if err != nil {
+		return apperrors.NewLockError("guard", err, "path", l.Path)
 	}
-
-	// Stale lock - remove and retry
-	if err := lockRemoveAll(l.Path); err != nil {
-		return apperrors.NewLockError("stale-remove", fmt.Errorf("failed to remove stale lock: %w", err), "path", l.Path)
-	}
-
-	if err := lockMkdir(l.Path, 0755); err != nil {
-		if os.IsExist(err) {
-			existingPID, readErr := l.readPID()
-			if readErr == nil && existingPID > 0 && processExists(existingPID) {
-				return apperrors.NewLockError("held", fmt.Errorf("another backup is already running (PID: %d)", existingPID), "pid", strconv.Itoa(existingPID))
-			}
-		}
-		return apperrors.NewLockError("stale-retry", fmt.Errorf("failed to acquire lock after removing stale lock: %w", err), "path", l.Path)
-	}
-	if err := l.chownPath(l.Path); err != nil {
+	if err := l.claimPIDDirectory(); err != nil {
+		_ = guard.Close()
 		return err
 	}
-
-	return l.writePID()
+	l.guard = guard
+	return nil
 }
 
-// Release removes the lock directory if owned by this process.
-// It returns true when cleanup succeeds for this process's lock or an already
-// absent lock, and false when the lock belongs to another PID.
+func (l *Lock) claimPIDDirectory() error {
+	if err := lockMkdir(l.Path, 0755); err != nil {
+		if !os.IsExist(err) {
+			return apperrors.NewLockError("create", fmt.Errorf("failed to create lock directory: %w", err), "path", l.Path)
+		}
+		// Older releases have no guard. Only reclaim a real directory with
+		// a readable, valid PID known to be absent.
+		st, statErr := os.Lstat(l.Path)
+		pid, readErr := l.readPID()
+		if statErr != nil || !st.IsDir() || readErr != nil || pid <= 0 {
+			return apperrors.NewLockError("held", fmt.Errorf("cannot establish lock ownership, refusing to remove %s", l.Path))
+		}
+		if processExists(pid) {
+			return apperrors.NewLockError("held", fmt.Errorf("another backup is already running (PID: %d)", pid), "pid", strconv.Itoa(pid))
+		}
+		if err := lockRemoveAll(l.Path); err != nil {
+			return apperrors.NewLockError("stale-remove", fmt.Errorf("failed to remove stale lock: %w", err), "path", l.Path)
+		}
+		if err := lockMkdir(l.Path, 0755); err != nil {
+			if os.IsExist(err) {
+				return apperrors.NewLockError("held", fmt.Errorf("another backup is already running"))
+			}
+			return apperrors.NewLockError("stale-retry", fmt.Errorf("failed to acquire lock after removing stale lock: %w", err), "path", l.Path)
+		}
+	}
+	if err := l.chownPath(l.Path); err != nil {
+		_ = os.Remove(l.Path)
+		return err
+	}
+	if err := l.writePID(); err != nil {
+		_ = removePIDDirectory(l.Path)
+		return err
+	}
+	return nil
+}
+
+// Release removes only the diagnostic directory created by this lock handle.
+// Never unlink the guard file, or another opener could lock a different inode.
 func (l *Lock) Release() bool {
 	if l.Path == "" {
 		return false
 	}
-
-	existingPID, err := l.readPID()
-	if err == nil && existingPID != l.pid {
-		return false // Not our lock
+	if l.guard == nil {
+		_, err := os.Lstat(l.Path)
+		return os.IsNotExist(err)
 	}
-
-	return lockRemoveAll(l.Path) == nil
+	guard := l.guard
+	l.guard = nil
+	defer guard.Close()
+	pid, err := l.readPID()
+	return err == nil && pid == l.pid && lockRemoveAll(l.Path) == nil
 }
 
 func (l *Lock) writePID() error {
@@ -181,7 +232,7 @@ func (l *Lock) readPID() (int, error) {
 // treated as absent and stale-lock tests skip active-process assertions.
 func linuxProcProcessExists(pid int) bool {
 	_, err := lockStat(fmt.Sprintf("/proc/%d", pid))
-	return err == nil
+	return !os.IsNotExist(err)
 }
 
 func Inspect(lockParent, label string) (*Status, error) {

@@ -40,8 +40,8 @@ Options:
                           default: /usr/local/lib/duplicacy-backup
   --bin-dir <path>        Directory for the stable command symlink
                           default: /usr/local/bin
-  --keep <count>          Keep this many newest installed binaries and prune older ones
-                          default: 0 (keep all)
+  --keep <count>          Keep this many newest binaries for the installed platform
+                          default: 0 (keep all), always preserve the active binary
   --no-activate           Copy the binary but do not update the current/bin symlinks
   --help                  Show this help text
 EOF
@@ -116,27 +116,43 @@ find_binary() {
     printf '%s\n' "$found"
 }
 
-prune_old_binaries() {
-    root="$1"
-    keep="$2"
-
-    if [ "$keep" -le 0 ]; then
-        return 0
+active_name() {
+    if [ -L "$1" ]; then
+        resolved="$(readlink -f "$1")" || fail "cannot resolve active link: $1"
+        basename "$resolved"
     fi
+}
 
-    count=0
-    for file in $(ls -1t "$root"/duplicacy-backup_*_linux_* 2>/dev/null); do
+prune_old_binaries() (
+    [ "$KEEP" -gt 0 ] || exit 0
+    cd "$INSTALL_ROOT"
+    # Only sort complete, ordinary release filenames for this architecture.
+    # Neither the parent directory nor unrecognised files are parsed as names.
+    set --
+    for file in duplicacy-backup_?*_linux_"$ARCH"; do
+        [ -f "$file" ] && [ ! -L "$file" ] || continue
+        case "$file" in
+            *[!a-zA-Z0-9._+-]*|"$BINARY_NAME") continue ;;
+        esac
+        set -- "$@" "$file"
+    done
+    [ "$#" -gt 0 ] || exit 0
+
+    # The just-installed binary takes the first slot, including on filesystems
+    # whose timestamps cannot distinguish two consecutive installs.
+    sorted="$(ls -1t "$@")"
+    count=1
+    while IFS= read -r file; do
         count=$((count + 1))
-        if [ "$count" -le "$keep" ]; then
-            continue
-        fi
-        if [ "$(basename "$file")" = "$(readlink "$root/current" 2>/dev/null || true)" ]; then
+        if [ "$count" -le "$KEEP" ] || [ "$file" = "$CURRENT_NAME" ] || [ "$file" = "$STABLE_NAME" ]; then
             continue
         fi
         rm -f -- "$file"
-        echo "Pruned old binary: $(basename "$file")"
-    done
-}
+        echo "Pruned old binary: $file"
+    done <<EOF
+$sorted
+EOF
+)
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -200,6 +216,21 @@ BINARY_NAME="$(basename "$BINARY_PATH")"
 TARGET_PATH="$INSTALL_ROOT/$BINARY_NAME"
 CURRENT_LINK="$INSTALL_ROOT/current"
 STABLE_LINK="$BIN_DIR/duplicacy-backup"
+ARCH=${BINARY_NAME##*_linux_}
+case "$BINARY_NAME" in
+    duplicacy-backup_?*_linux_amd64|duplicacy-backup_?*_linux_arm64|duplicacy-backup_?*_linux_armv7) ;;
+    *) fail "expected a versioned Linux release binary, got $BINARY_NAME" ;;
+esac
+
+CURRENT_NAME="$BINARY_NAME"
+STABLE_NAME="$BINARY_NAME"
+if [ "$ACTIVATE" -eq 0 ]; then
+    CURRENT_NAME="$(active_name "$CURRENT_LINK")"
+    STABLE_NAME="$(active_name "$STABLE_LINK")"
+    if [ "$BINARY_NAME" = "$CURRENT_NAME" ] || [ "$BINARY_NAME" = "$STABLE_NAME" ]; then
+        fail "cannot stage over the active binary $BINARY_NAME with --no-activate"
+    fi
+fi
 
 mkdir -p "$INSTALL_ROOT" "$BIN_DIR"
 chmod 755 "$INSTALL_ROOT" "$BIN_DIR"
@@ -215,7 +246,7 @@ if [ "$ACTIVATE" -eq 1 ]; then
     ln -sfn "$CURRENT_LINK" "$STABLE_LINK"
 fi
 
-prune_old_binaries "$INSTALL_ROOT" "$KEEP"
+prune_old_binaries
 
 echo "Installed: $TARGET_PATH"
 if [ "$ACTIVATE" -eq 1 ]; then

@@ -5,6 +5,7 @@ import "testing"
 func TestNewHealthRequestProjectsOnlyHealthIntent(t *testing.T) {
 	req := &Request{
 		HealthCommand:   "verify",
+		HealthChunks:    true,
 		Source:          "homes",
 		RequestedTarget: "onsite-usb",
 		ConfigDir:       "/home/operator/.config/duplicacy-backup",
@@ -22,7 +23,7 @@ func TestNewHealthRequestProjectsOnlyHealthIntent(t *testing.T) {
 	if got.Command != "verify" || got.Label != "homes" || got.Target() != "onsite-usb" {
 		t.Fatalf("health identity projection failed: %#v", got)
 	}
-	if got.ConfigDir != "/home/operator/.config/duplicacy-backup" || got.SecretsDir != "/home/operator/.config/duplicacy-backup/secrets" || !got.JSONSummary || !got.Verbose {
+	if got.ConfigDir != "/home/operator/.config/duplicacy-backup" || got.SecretsDir != "/home/operator/.config/duplicacy-backup/secrets" || !got.JSONSummary || !got.Verbose || !got.Chunks {
 		t.Fatalf("health option projection failed: %#v", got)
 	}
 	projected := got.PlanRequest()

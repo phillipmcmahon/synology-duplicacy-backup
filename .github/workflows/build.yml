@@ -3,7 +3,7 @@ name: Build and Release
 on:
   push:
     branches: [ main ]
-    tags: [ 'v*' ]
+    tags: [ 'v[0-9]+.[0-9]+.[0-9]+' ]
   pull_request:
     branches: [ main ]
 
@@ -71,6 +71,34 @@ jobs:
             sh "$test_script"
           done
 
+  smoke-native:
+    name: Smoke (Duplicacy 3.3.1)
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26'
+          check-latest: true
+
+      - name: Run disposable restore, integrity and two-cycle prune tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin=$(mktemp -d)
+          curl -fLsS --retry 3 -o "$bin/duplicacy" \
+            https://github.com/gilbertchen/duplicacy/releases/download/v3.3.1/duplicacy_linux_x64_3.3.1
+          echo "3ab76827dded13cf935a1886216145e6316b74fbe981e4cb4b298db8fa01c117  $bin/duplicacy" | sha256sum -c -
+          chmod 0700 "$bin/duplicacy"
+          export PATH="$bin:$PATH"
+          go mod download
+          sh scripts/smoke-restore-permissions.sh
+          DUPLICACY_NATIVE_TEST=1 go test -count=1 -run '^TestNativeTwoPruneCycles$' ./internal/workflow
+
   smoke-non-root:
     name: Smoke (non-root operator)
     needs: [lint, test]
@@ -136,7 +164,7 @@ jobs:
 
   build:
     name: Build
-    needs: [lint, test, smoke-non-root, smoke-sudo-boundary, smoke-ui-surface]
+    needs: [lint, test, smoke-native, smoke-non-root, smoke-sudo-boundary, smoke-ui-surface]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -232,7 +260,10 @@ jobs:
         run: |
           set -euo pipefail
 
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
           mkdir -p release
+          # Reject duplicate basenames before copying anything into release/.
+          test -z "$(find artifacts -type f -printf '%f\n' | sort | uniq -d)"
 
           find artifacts -type f \
             -name '*.tar.gz' \
@@ -244,6 +275,7 @@ jobs:
           cd release
 
           sha256sum *.tar.gz > SHA256SUMS.txt
+          python3 ../scripts/release_assets.py check-build --tag "$GITHUB_REF_NAME" --stage-dir .
 
       - name: Create Release
         shell: bash
@@ -254,9 +286,12 @@ jobs:
 
           NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
           git fetch --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          ref="refs/tags/$GITHUB_REF_NAME"
+          test "$(git cat-file -t "$ref")" = tag
+          test "$(git rev-parse "$ref^{commit}")" = "$(git rev-parse HEAD)"
           git tag -l --format='%(contents)' "${GITHUB_REF_NAME}" > "${NOTES_FILE}"
-          for heading in "## Highlights" "## Validation" "## Coverage"; do
-            if ! grep -F "${heading}" "${NOTES_FILE}" >/dev/null; then
+          for heading in "## Highlights" "## Operator impact" "## Validation" "## Coverage"; do
+            if ! grep -Fx "${heading}" "${NOTES_FILE}" >/dev/null; then
               echo "::error::release notes from ${GITHUB_REF_NAME} are missing ${heading}"
               sed -n '1,120p' "${NOTES_FILE}"
               exit 1

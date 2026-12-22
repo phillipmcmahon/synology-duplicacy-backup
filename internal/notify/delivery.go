@@ -281,7 +281,12 @@ func sendNtfyNotification(cfg config.HealthNotifyConfig, secretsFile, target str
 }
 
 func doRequest(req *http.Request, label string) error {
-	client := &http.Client{Timeout: 10 * time.Second}
+	// Redirects can turn a POST into an unrelated successful GET, for
+	// example when the configured endpoint points at a login page.
+	client := &http.Client{
+		Timeout:       10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("%s failed: %w", label, err)
@@ -589,10 +594,12 @@ func ntfyNeedsSudo(payload *Payload) bool {
 	if payload == nil {
 		return false
 	}
+	if code := stringDetail(payload.Details, "failure_code"); code != "" {
+		return code == "verify_privilege_required"
+	}
+	// Doctor and status do not carry verification failure codes.
 	message := strings.ToLower(DetailsMessage(payload.Details))
-	return strings.Contains(message, "requires sudo") ||
-		strings.Contains(message, "root-protected") ||
-		stringDetail(payload.Details, "failure_code") == "verify_access_failed"
+	return strings.Contains(message, "requires sudo") || strings.Contains(message, "root-protected")
 }
 
 func isManagedPathFailure(message string) bool {

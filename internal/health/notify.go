@@ -133,6 +133,11 @@ func healthNotificationDetails(report *Report, details map[string]any) map[strin
 	if report == nil {
 		return details
 	}
+	if report.VerificationDepth != "" {
+		details["verification_depth"] = report.VerificationDepth
+		details["verification_passed"] = report.VerificationPassed
+		details["checked_revision_count"] = report.CheckedRevisionCount
+	}
 	if report.FailureCode != "" {
 		details["failure_code"] = report.FailureCode
 	}

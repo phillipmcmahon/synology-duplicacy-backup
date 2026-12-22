@@ -7,14 +7,15 @@ import (
 )
 
 type PrimitiveOptions struct {
-	ScriptName   string
-	Source       string
-	Target       string
-	Revision     string
-	Workspace    string
-	RootPath     string
-	RootIsDir    bool
-	RequiresSudo bool
+	ScriptName    string
+	Source        string
+	Target        string
+	Revision      string
+	Workspace     string
+	DeferCommands bool
+	RootPath      string
+	RootIsDir     bool
+	RequiresSudo  bool
 }
 
 type PrimitivePreview struct {
@@ -42,6 +43,10 @@ func CompileSelection(root *Node, opts PrimitiveOptions) PrimitivePreview {
 		RestorePaths: append([]string(nil), paths...),
 	}
 	if len(paths) == 0 {
+		return preview
+	}
+	if opts.DeferCommands {
+		preview.Notes = []string{"Review the workspace and restore commands after leaving the picker."}
 		return preview
 	}
 	for _, restorePath := range paths {
@@ -84,7 +89,8 @@ func compileSelectionPaths(root *Node, opts PrimitiveOptions) []string {
 		if rooted := rootedSelectionPath(opts); rooted != "" {
 			return []string{rooted}
 		}
-		return []string{""}
+		// A fully selected view is still a list of visible roots. Only
+		// the explicit "full revision" action may omit --path.
 	}
 	var paths []string
 	for _, child := range root.Children {
@@ -94,14 +100,14 @@ func compileSelectionPaths(root *Node, opts PrimitiveOptions) []string {
 }
 
 func rootedSelectionPath(opts PrimitiveOptions) string {
-	rootPath := strings.Trim(strings.TrimSpace(opts.RootPath), "/")
+	rootPath := strings.Trim(opts.RootPath, "/")
 	if rootPath == "" {
 		return ""
 	}
 	if opts.RootIsDir {
 		return directoryPattern(rootPath)
 	}
-	return rootPath
+	return LiteralPath(rootPath)
 }
 
 func compileSelectionPathsFromNode(node *Node) []string {
@@ -112,7 +118,7 @@ func compileSelectionPathsFromNode(node *Node) []string {
 		if node.IsDir {
 			return []string{directoryPattern(node.Path)}
 		}
-		return []string{node.Path}
+		return []string{LiteralPath(node.Path)}
 	}
 	var paths []string
 	for _, child := range node.Children {
@@ -128,7 +134,7 @@ func directoryPattern(path string) string {
 	}
 	// Duplicacy restore accepts this path glob as the subtree selection form
 	// used by the existing NAS restore smoke tests.
-	return path + "/*"
+	return LiteralPath(path) + "/*"
 }
 
 func uniqueSortedStrings(values []string) []string {
@@ -138,7 +144,6 @@ func uniqueSortedStrings(values []string) []string {
 	seen := make(map[string]bool, len(values))
 	out := make([]string, 0, len(values))
 	for _, value := range values {
-		value = strings.TrimSpace(value)
 		if seen[value] {
 			continue
 		}
@@ -166,7 +171,7 @@ func buildPrimitiveCommand(opts PrimitiveOptions, restorePath string) string {
 		shellQuote(opts.Workspace),
 		"--yes",
 	)
-	if strings.TrimSpace(restorePath) != "" {
+	if restorePath != "" {
 		args = append(args, "--path", shellQuote(restorePath))
 	}
 	args = append(args, shellQuote(opts.Source))

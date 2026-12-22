@@ -2,6 +2,7 @@ package restore
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -12,7 +13,6 @@ import (
 
 	"github.com/phillipmcmahon/synology-duplicacy-backup/internal/duplicacy"
 	"github.com/phillipmcmahon/synology-duplicacy-backup/internal/logger"
-	"github.com/phillipmcmahon/synology-duplicacy-backup/internal/operator"
 	"github.com/phillipmcmahon/synology-duplicacy-backup/internal/restorepicker"
 )
 
@@ -43,7 +43,9 @@ func newRestoreSelectContext(req *RestoreRequest, meta Metadata, rt Env, deps Re
 }
 
 func cleanRestorePath(value string) (string, error) {
-	value = strings.TrimSpace(value)
+	if value != "" && strings.TrimSpace(value) == "" {
+		return "", NewRequestError("restore path cannot be blank")
+	}
 	if value == "" {
 		return "", nil
 	}
@@ -171,37 +173,58 @@ func promptRestoreSelectIntent(reader *bufio.Reader, pathPrefix string, deps Res
 	}
 }
 
+// Use the same snapshot metadata as the drill. The native list -files
+// command omits empty directories and symbolic links.
+func pickerManifest(ctx *restoreExecutionContext, revision int, prefix string, deps RestoreDeps) ([]string, map[string]bool, error) {
+	stop := deps.Progress.StartActivity("Loading revision file tree")
+	defer stop()
+	links := make(map[string]bool)
+	var paths []string
+	err := ctx.dup.WalkRestoreManifest(context.Background(), revision, func(e duplicacy.RestoreEntry) error {
+		if reservedPath(e.Path) || (prefix != "" && e.Path != prefix && !strings.HasPrefix(e.Path, prefix+"/")) {
+			return nil
+		}
+		if err := checkEncoding(e); err != nil {
+			return err
+		}
+		if e.Link != "" {
+			links[e.Path] = true
+		}
+		paths = append(paths, e.Path)
+		return nil
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("load revision %d for the picker: %w", revision, err)
+	}
+	if len(paths) == 0 {
+		if prefix != "" {
+			return nil, nil, NewRequestError("restore select found no paths under prefix %q in revision %d", prefix, revision)
+		}
+		return nil, nil, NewRequestError("restore select found no restorable paths in revision %d", revision)
+	}
+	return paths, links, nil
+}
+
 func promptRestoreInspect(ctx *restoreExecutionContext, req *RestoreRequest, meta Metadata, revision int, deps RestoreDeps) error {
 	pathPrefix, err := cleanRestorePath(req.PathPrefix)
 	if err != nil {
 		return err
 	}
-	stopActivity := deps.Progress.StartActivity("Loading revision file tree")
-	output, err := ctx.dup.ListRevisionFiles(revision)
-	stopActivity()
+	paths, links, err := pickerManifest(ctx, revision, pathPrefix, deps)
 	if err != nil {
-		return restoreListFilesError(err, output, revision)
-	}
-	paths, err := duplicacy.ParseListFilesOutput(strings.NewReader(output))
-	if err != nil {
-		return NewRequestError("restore select could not parse file list for revision %d: %v", revision, err)
-	}
-	if len(paths) == 0 {
-		return NewRequestError("restore select found no restorable paths in revision %d", revision)
-	}
-	if pathPrefix != "" && !restorePathPrefixHasMatches(paths, pathPrefix) {
-		return NewRequestError("restore select found no paths under prefix %q in revision %d", pathPrefix, revision)
+		return err
 	}
 	if err := deps.RunInspectPicker(paths, restorepicker.AppOptions{
 		Title:      fmt.Sprintf("Restore inspection for %s/%s", req.Label, req.Target()),
 		PathPrefix: pathPrefix,
+		Links:      links,
 		Primitive: restorepicker.PrimitiveOptions{
-			ScriptName:   meta.ScriptName,
-			Source:       req.Label,
-			Target:       req.Target(),
-			Revision:     strconv.Itoa(revision),
-			Workspace:    ctx.workspace,
-			RequiresSudo: restoreStorageRequiresSudo(ctx.plan, ctx.cfg.Storage),
+			ScriptName:    meta.ScriptName,
+			Source:        req.Label,
+			Target:        req.Target(),
+			Revision:      strconv.Itoa(revision),
+			DeferCommands: true,
+			RequiresSudo:  restoreStorageRequiresSudo(ctx.plan, ctx.cfg.Storage),
 		},
 	}); err != nil {
 		if errors.Is(err, restorepicker.ErrPickerCancelled) {
@@ -217,35 +240,24 @@ func promptRestorePath(ctx *restoreExecutionContext, req *RestoreRequest, meta M
 	if err != nil {
 		return nil, err
 	}
-	stopActivity := deps.Progress.StartActivity("Loading revision file tree")
-	output, err := ctx.dup.ListRevisionFiles(revision)
-	stopActivity()
+	paths, links, err := pickerManifest(ctx, revision, pathPrefix, deps)
 	if err != nil {
-		return nil, restoreListFilesError(err, output, revision)
-	}
-	paths, err := duplicacy.ParseListFilesOutput(strings.NewReader(output))
-	if err != nil {
-		return nil, NewRequestError("restore select could not parse file list for revision %d: %v", revision, err)
-	}
-	if len(paths) == 0 {
-		return nil, NewRequestError("restore select found no restorable paths in revision %d", revision)
-	}
-	if pathPrefix != "" && !restorePathPrefixHasMatches(paths, pathPrefix) {
-		return nil, NewRequestError("restore select found no paths under prefix %q in revision %d", pathPrefix, revision)
+		return nil, err
 	}
 	rootPath, rootIsDir := restoreSelectionRoot(paths, pathPrefix)
 	restorePaths, err := deps.RunSelectPicker(paths, restorepicker.AppOptions{
 		Title:      fmt.Sprintf("Restore selection for %s/%s", req.Label, req.Target()),
 		PathPrefix: pathPrefix,
+		Links:      links,
 		Primitive: restorepicker.PrimitiveOptions{
-			ScriptName:   meta.ScriptName,
-			Source:       req.Label,
-			Target:       req.Target(),
-			Revision:     strconv.Itoa(revision),
-			Workspace:    ctx.workspace,
-			RootPath:     rootPath,
-			RootIsDir:    rootIsDir,
-			RequiresSudo: restoreStorageRequiresSudo(ctx.plan, ctx.cfg.Storage),
+			ScriptName:    meta.ScriptName,
+			Source:        req.Label,
+			Target:        req.Target(),
+			Revision:      strconv.Itoa(revision),
+			DeferCommands: true,
+			RootPath:      rootPath,
+			RootIsDir:     rootIsDir,
+			RequiresSudo:  restoreStorageRequiresSudo(ctx.plan, ctx.cfg.Storage),
 		},
 	})
 	if err != nil {
@@ -257,18 +269,25 @@ func promptRestorePath(ctx *restoreExecutionContext, req *RestoreRequest, meta M
 	if len(restorePaths) == 0 {
 		return nil, NewRequestError("restore select requires at least one restore path")
 	}
-	return restorePaths, nil
+	// Never allow a cancellation or empty picker row to become a full job.
+	for _, name := range restorePaths {
+		if strings.TrimSpace(name) == "" {
+			return nil, NewRequestError("the selection contains a blank path")
+		}
+	}
+	return distinctPickerPaths(restorePaths), nil
 }
 
 func restoreSelectionRoot(paths []string, pathPrefix string) (string, bool) {
-	pathPrefix = strings.Trim(strings.TrimSpace(pathPrefix), "/")
+	pathPrefix = strings.Trim(pathPrefix, "/")
 	if pathPrefix == "" {
 		return "", false
 	}
 	for _, path := range paths {
+		directory := strings.HasSuffix(path, "/")
 		path = strings.Trim(filepath.ToSlash(path), "/")
 		if path == pathPrefix {
-			return pathPrefix, false
+			return pathPrefix, directory
 		}
 		if strings.HasPrefix(path, pathPrefix+"/") {
 			return pathPrefix, true
@@ -282,7 +301,7 @@ func restoreScopedDirectoryPattern(path string) string {
 	if path == "" {
 		return ""
 	}
-	return path + "/*"
+	return restorepicker.LiteralPath(path) + "/*"
 }
 
 func restorePathPrefixHasMatches(paths []string, prefix string) bool {
@@ -348,40 +367,6 @@ func restorePromptOutputIsTerminal(output any) bool {
 	return ok && logger.IsTerminal(file)
 }
 
-func restoreListFilesError(err error, output string, revision int) error {
-	if err == nil {
-		return nil
-	}
-	return operator.NewMessageError("%s\nDuplicacy command: duplicacy list -files -r %d\n%s", err.Error(), revision, restoreListFilesDiagnostics(output))
-}
-
-func restoreListFilesDiagnostics(output string) string {
-	lines := restoreOutputLines(output)
-	if len(lines) == 0 {
-		return "Duplicacy output: <empty>"
-	}
-	diagnostics := make([]string, 0, len(lines))
-	for _, line := range lines {
-		if isNoisyRestoreProgressLine(line) {
-			continue
-		}
-		if restoreDiagnosticPattern.MatchString(line) {
-			diagnostics = append(diagnostics, line)
-		}
-	}
-	if len(diagnostics) > 0 {
-		return "Duplicacy diagnostics:\n" + strings.Join(diagnostics, "\n")
-	}
-	return "Duplicacy output (last lines):\n" + strings.Join(lastRestoreOutputLines(lines, 8), "\n")
-}
-
-func lastRestoreOutputLines(lines []string, limit int) []string {
-	if limit <= 0 || len(lines) <= limit {
-		return lines
-	}
-	return lines[len(lines)-limit:]
-}
-
 func restoreAnswerCancels(answer string) bool {
 	switch strings.ToLower(strings.TrimSpace(answer)) {
 	case "q", "quit", "cancel", "exit":
@@ -429,11 +414,7 @@ func normaliseRestoreSelection(restorePaths []string) []string {
 	if len(restorePaths) == 0 {
 		return []string{""}
 	}
-	normalised := make([]string, 0, len(restorePaths))
-	for _, restorePath := range restorePaths {
-		normalised = append(normalised, strings.TrimSpace(restorePath))
-	}
-	return normalised
+	return append([]string(nil), restorePaths...)
 }
 
 func appendRestoreConfigFlags(args []string, req *RestoreRequest) []string {
@@ -444,4 +425,34 @@ func appendRestoreConfigFlags(args []string, req *RestoreRequest) []string {
 		args = append(args, "--secrets-dir", shellQuote(req.SecretsDir))
 	}
 	return args
+}
+
+// Picker paths are literal files and subtrees. Remove duplicates and paths
+// covered by an ancestor without reordering independent jobs.
+func distinctPickerPaths(paths []string) []string {
+	dirs := map[string]bool{}
+	for _, name := range paths {
+		if strings.HasSuffix(name, "/*") {
+			dirs[strings.TrimSuffix(name, "*")] = true
+		}
+	}
+	seen := map[string]bool{}
+	var result []string
+	for _, name := range paths {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		covered := false
+		for i, c := range name {
+			if c == '/' && dirs[name[:i+1]] && name[i+1:] != "*" {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			result = append(result, name)
+		}
+	}
+	return result
 }

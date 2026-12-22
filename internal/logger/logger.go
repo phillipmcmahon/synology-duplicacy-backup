@@ -111,6 +111,12 @@ func ForceColourEnabled() bool {
 	}
 }
 
+// RuntimeName gives each validated label and storage its own retention scope.
+// Neither identifier can contain a dot, so the pair is unambiguous.
+func RuntimeName(script, label, storage string) string {
+	return script + "." + label + "." + storage
+}
+
 // New creates a new Logger instance.
 // enableColour controls whether ANSI colour codes are emitted to stderr.
 // Callers should typically pass ColourEnabled(os.Stderr) to auto-detect and
@@ -389,7 +395,7 @@ func (l *Logger) CleanupOldLogs(retentionDays int, dryRun bool) {
 		return
 	}
 
-	pattern := filepath.Join(l.logDir, l.scriptName+"-*.log")
+	pattern := filepath.Join(l.logDir, l.scriptName+"-"+strings.Repeat("[0-9]", 8)+".log")
 	if dryRun {
 		return
 	}

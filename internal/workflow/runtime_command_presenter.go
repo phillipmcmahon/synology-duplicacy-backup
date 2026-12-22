@@ -46,31 +46,31 @@ func (p RuntimeCommandPresenter) WorkDirFilePerms() string {
 }
 
 func (p RuntimeCommandPresenter) Backup() string {
-	return fmt.Sprintf("duplicacy backup -stats -threads %d", p.plan.Config.Threads)
+	return fmt.Sprintf("duplicacy -log backup -stats -threads %d", p.plan.Config.Threads)
 }
 
 func (p RuntimeCommandPresenter) ValidateRepo() string {
-	return "duplicacy list -files"
+	return "duplicacy -no-script list"
 }
 
 func (p RuntimeCommandPresenter) PrunePreview() string {
 	args := strings.TrimSpace(p.plan.Config.PruneArgsDisplay)
 	if args == "" {
-		return "duplicacy prune -dry-run"
+		return "duplicacy -no-script prune -dry-run"
 	}
-	return fmt.Sprintf("duplicacy prune %s -dry-run", args)
+	return fmt.Sprintf("duplicacy -no-script prune %s -dry-run", args)
 }
 
 func (p RuntimeCommandPresenter) PolicyPrune() string {
 	args := strings.TrimSpace(p.plan.Config.PruneArgsDisplay)
 	if args == "" {
-		return "duplicacy prune"
+		return "duplicacy -log prune"
 	}
-	return fmt.Sprintf("duplicacy prune %s", args)
+	return fmt.Sprintf("duplicacy -log prune %s", args)
 }
 
 func (p RuntimeCommandPresenter) CleanupStorage() string {
-	return "duplicacy prune -exhaustive -exclusive"
+	return "duplicacy -log prune -exhaustive -exclusive"
 }
 
 func (p RuntimeCommandPresenter) WorkDirRemove(workRoot string) string {

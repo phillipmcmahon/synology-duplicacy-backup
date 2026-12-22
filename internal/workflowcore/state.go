@@ -20,6 +20,8 @@ type RunState struct {
 	LastFailureSummary           string `json:"last_failure_summary,omitempty"`
 	LastStatusAt                 string `json:"last_status_at,omitempty"`
 	LastDoctorAt                 string `json:"last_doctor_at,omitempty"`
+	LastSuccessfulVerifyAt       string `json:"last_successful_verify_at,omitempty"`
+	LastSuccessfulChunkVerifyAt  string `json:"last_successful_chunk_verify_at,omitempty"`
 	LastVerifyAt                 string `json:"last_verify_at,omitempty"`
 }
 

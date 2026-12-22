@@ -7,20 +7,25 @@ import (
 )
 
 type RunReport struct {
-	Label          string        `json:"label,omitempty"`
-	Target         string        `json:"storage,omitempty"`
-	Operation      string        `json:"operation,omitempty"`
-	Mode           string        `json:"mode,omitempty"`
-	Location       string        `json:"location,omitempty"`
-	Result         string        `json:"result"`
-	ExitCode       int           `json:"exit_code"`
-	DryRun         bool          `json:"dry_run"`
-	Remote         bool          `json:"remote"`
-	StartedAt      string        `json:"started_at"`
-	CompletedAt    string        `json:"completed_at"`
-	DurationSecond int           `json:"duration_seconds"`
-	FailureMessage string        `json:"failure_message,omitempty"`
-	Phases         []PhaseReport `json:"phases,omitempty"`
+	SkippedFiles          int           `json:"skipped_files,omitempty"`
+	SkippedDirectories    int           `json:"skipped_directories,omitempty"`
+	FailedDeletions       int           `json:"failed_deletions,omitempty"`
+	PreviewDeletes        *int          `json:"preview_deletes,omitempty"`
+	PreviewTotalRevisions *int          `json:"preview_total_revisions,omitempty"`
+	Label                 string        `json:"label,omitempty"`
+	Target                string        `json:"storage,omitempty"`
+	Operation             string        `json:"operation,omitempty"`
+	Mode                  string        `json:"mode,omitempty"`
+	Location              string        `json:"location,omitempty"`
+	Result                string        `json:"result"`
+	ExitCode              int           `json:"exit_code"`
+	DryRun                bool          `json:"dry_run"`
+	Remote                bool          `json:"remote"`
+	StartedAt             string        `json:"started_at"`
+	CompletedAt           string        `json:"completed_at"`
+	DurationSecond        int           `json:"duration_seconds"`
+	FailureMessage        string        `json:"failure_message,omitempty"`
+	Phases                []PhaseReport `json:"phases,omitempty"`
 }
 
 type PhaseReport struct {

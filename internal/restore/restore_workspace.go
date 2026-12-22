@@ -1,11 +1,14 @@
 package restore
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/phillipmcmahon/synology-duplicacy-backup/internal/config"
@@ -261,17 +264,46 @@ func validateRestoreWorkspace(workspace, sourcePath string) error {
 	if !filepath.IsAbs(workspace) {
 		return NewRequestError("--workspace must be an absolute path: %s", workspace)
 	}
+	if info, err := os.Lstat(workspace); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return NewRequestError("restore workspace must not be a symbolic link: %s", workspace)
+	}
 	if strings.TrimSpace(sourcePath) == "" {
 		return nil
 	}
-	source := filepath.Clean(sourcePath)
-	if workspace == source {
-		return NewRequestError("restore workspace must not be the live source path: %s", workspace)
+	source, err := resolveRestorePath(filepath.Clean(sourcePath))
+	if err != nil {
+		return fmt.Errorf("resolve live source path: %w", err)
 	}
-	if isPathWithin(source, workspace) {
+	resolved, err := resolveRestorePath(workspace)
+	if err != nil {
+		return fmt.Errorf("resolve restore workspace: %w", err)
+	}
+	switch {
+	case resolved == source:
+		return NewRequestError("restore workspace must not be the live source path: %s", workspace)
+	case isPathWithin(source, resolved):
 		return NewRequestError("restore workspace must not be inside the live source path: %s", workspace)
+	case isPathWithin(resolved, source):
+		return NewRequestError("restore workspace must not contain the live source path: %s", workspace)
 	}
 	return nil
+}
+
+// A new job directory, or the source during disaster recovery, may not yet
+// exist. Resolve the longest existing prefix before checking for overlap.
+func resolveRestorePath(name string) (string, error) {
+	prefix := name
+	for {
+		_, err := os.Lstat(prefix)
+		if !os.IsNotExist(err) || filepath.Dir(prefix) == prefix {
+			resolved, err := filepath.EvalSymlinks(prefix)
+			if err != nil {
+				return "", err
+			}
+			return filepath.Join(resolved, strings.TrimPrefix(name, prefix)), nil
+		}
+		prefix = filepath.Dir(prefix)
+	}
 }
 
 func isPathWithin(parent, child string) bool {
@@ -309,7 +341,7 @@ func ensureRestoreWorkspaceReady(workspace string) error {
 	return nil
 }
 
-func restoreWorkspaceForRead(req *RestoreRequest, plan *Plan, rt Env, allowTemporary bool, deps RestoreDeps) (string, string, func(), error) {
+func restoreWorkspaceForRead(req *RestoreRequest, plan *Plan, storage string, rt Env, allowTemporary bool, deps RestoreDeps) (string, string, func(), error) {
 	if strings.TrimSpace(req.Workspace) != "" {
 		workspace := resolvedRestoreWorkspace(req, plan, deps)
 		if err := validateRestoreWorkspace(workspace, plan.Paths.SnapshotSource); err != nil {
@@ -317,6 +349,9 @@ func restoreWorkspaceForRead(req *RestoreRequest, plan *Plan, rt Env, allowTempo
 		}
 		if !restoreWorkspacePrepared(workspace) {
 			return "", "", func() {}, NewRequestError("restore listing with --workspace requires a workspace containing .duplicacy/preferences; omit --workspace to use a temporary read-only listing workspace")
+		}
+		if err := checkPreparedWorkspace(workspace, storage, false, nil); err != nil {
+			return "", "", func() {}, err
 		}
 		return workspace, "prepared", func() {}, nil
 	}
@@ -370,13 +405,81 @@ func findRestoreRevision(req *RestoreRequest, rt Env, plan *Plan, storage string
 }
 
 func prepareRestoreWorkspace(workspace, storage string, sec *secrets.Secrets) error {
-	if restoreWorkspacePrepared(workspace) {
-		return nil
+	return checkPreparedWorkspace(workspace, storage, true, sec)
+}
+
+// Read-only listing and confirmed restores share all identity and link checks.
+func checkPreparedWorkspace(workspace, storage string, prepare bool, sec *secrets.Secrets) error {
+	admin := filepath.Join(workspace, ".duplicacy")
+	names := [...]string{workspace, admin, filepath.Join(admin, "preferences")}
+	var existing [3]os.FileInfo
+	for i, name := range names {
+		info, err := os.Lstat(name)
+		if prepare && os.IsNotExist(err) {
+			if err := ensureRestoreWorkspaceReady(workspace); err != nil {
+				return err
+			}
+			return writeRestoreWorkspacePreferences(workspace, storage, sec)
+		}
+		if err != nil {
+			return err
+		}
+		wantDir := i < len(names)-1
+		if (wantDir && !info.IsDir()) || (!wantDir && (!info.Mode().IsRegular() || multipleLinks(info))) {
+			return NewRequestError("unsafe restore workspace entry: %s", name)
+		}
+		existing[i] = info
 	}
-	if err := ensureRestoreWorkspaceReady(workspace); err != nil {
+
+	// Older drills could have group-readable credentials. Open and check
+	// all three entries before changing anything. Use the same descriptors
+	// for validation and chmod so a replaced pathname cannot redirect it.
+	var files [3]*os.File
+	for i, name := range names {
+		f, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		if !os.SameFile(existing[i], info) || (!info.IsDir() && multipleLinks(info)) {
+			return NewRequestError("restore workspace entry changed during preparation: %s", name)
+		}
+		files[i] = f
+	}
+	if err := checkRestorePreferences(files[2], workspace, storage); err != nil {
 		return err
 	}
-	return writeRestoreWorkspacePreferences(workspace, storage, sec)
+	if !prepare {
+		return nil
+	}
+	for i, mode := range [...]os.FileMode{0700, 0700, 0600} {
+		if err := files[i].Chmod(mode); err != nil {
+			return fmt.Errorf("secure restore workspace: %w", err)
+		}
+	}
+	return nil
+}
+
+// The CLI honours an explicit repository path even when run in a different
+// directory. A reused job must still target this workspace and storage.
+func checkRestorePreferences(file io.Reader, workspace, storage string) error {
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return err
+	}
+	var prefs []struct{ Name, ID, Repository, Storage string }
+	if json.Unmarshal(data, &prefs) == nil && len(prefs) == 1 {
+		p := prefs[0]
+		if p.Name == "default" && p.ID == duplicacy.DefaultSnapshotID && p.Storage == storage &&
+			(p.Repository == "" || p.Repository == workspace) {
+			return nil
+		}
+	}
+	return NewRequestError("restore preferences do not match this drill workspace and storage, use a fresh workspace")
 }
 
 func writeRestoreWorkspacePreferences(workspace, storage string, sec *secrets.Secrets) error {
@@ -384,33 +487,46 @@ func writeRestoreWorkspacePreferences(workspace, storage string, sec *secrets.Se
 	if err := dup.CreateDirs(); err != nil {
 		return err
 	}
+	// Never recursively chmod a workspace. Only these three paths belong
+	// to the wrapper, and the preferences may contain storage credentials.
+	for _, dir := range []string{workspace, dup.DuplicacyDir} {
+		if err := os.Chmod(dir, 0700); err != nil {
+			return err
+		}
+	}
 	if err := dup.WritePreferences(sec); err != nil {
 		return err
 	}
-	if err := dup.SetPermissions(); err != nil {
-		return err
-	}
-	return os.Chmod(workspace, 0700)
+	return os.Chmod(dup.PrefsFile, 0600)
 }
 
 func restoreWorkspacePrepared(workspace string) bool {
-	info, err := os.Stat(filepath.Join(workspace, ".duplicacy", "preferences"))
-	if err != nil {
-		// Missing or unreadable preferences both mean "not prepared" here. The
-		// subsequent prepare step surfaces any concrete permission/filesystem
-		// error at the point where it can describe the attempted action.
-		return false
+	admin := filepath.Join(workspace, ".duplicacy")
+	for _, dir := range []string{workspace, admin} {
+		if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
+			return false
+		}
 	}
-	return !info.IsDir()
+	info, err := os.Lstat(filepath.Join(admin, "preferences"))
+	return err == nil && info.Mode().IsRegular() && !multipleLinks(info)
 }
 
 func restoreWorkspaceProfileOwnership(meta Metadata, workspace string) error {
 	if !meta.HasProfileOwner || strings.TrimSpace(workspace) == "" {
 		return nil
 	}
-	return filepath.WalkDir(workspace, func(path string, _ os.DirEntry, err error) error {
+	return filepath.WalkDir(workspace, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return fmt.Errorf("restore workspace ownership walk failed at %s: %w", path, err)
+		}
+		if !entry.IsDir() {
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			if multipleLinks(info) {
+				return fmt.Errorf("refusing to change ownership of a hard link at %s", path)
+			}
 		}
 		return ChownProfilePath(meta, path)
 	})

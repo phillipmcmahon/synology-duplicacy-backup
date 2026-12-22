@@ -1,9 +1,12 @@
 package health
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/phillipmcmahon/synology-duplicacy-backup/internal/duplicacy"
@@ -60,7 +63,9 @@ func NewFailureHealthReport(req *HealthRequest, checkType, message string, check
 			checkType = req.Command
 		}
 	}
-	return NewFailureReport(checkType, label, target, mode, message, checkedAt)
+	report := NewFailureReport(checkType, label, target, mode, message, checkedAt)
+	report.setVerificationDepth(req != nil && req.Chunks)
+	return report
 }
 
 func WriteHealthReport(w io.Writer, report *Report) error {
@@ -84,6 +89,7 @@ func (h *HealthRunner) run(req *HealthRequest) (*Report, int) {
 		StartedAt: checkedAt,
 	}
 
+	report.setVerificationDepth(req.Chunks)
 	restoreDebugCommands := h.suppressCommandDebug()
 	defer restoreDebugCommands()
 
@@ -111,6 +117,8 @@ func (h *HealthRunner) run(req *HealthRequest) (*Report, int) {
 	} else {
 		report.AddCheck("Backup state", "pass", "Available")
 		report.LastSuccessAt = chooseLocalSuccessTime(state)
+		report.LastSuccessfulVerifyAt = state.LastSuccessfulVerifyAt
+		report.LastSuccessfulChunkVerifyAt = state.LastSuccessfulChunkVerifyAt
 	}
 
 	lockStatus, lockErr := lock.InspectTarget(h.meta.LockParent, req.Label, req.Target())
@@ -136,6 +144,9 @@ func (h *HealthRunner) run(req *HealthRequest) (*Report, int) {
 		return report, ExitCode(report.Status)
 	}
 	defer dup.Cleanup()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	dup.Context = ctx
 
 	var visibleRevisions []duplicacy.RevisionInfo
 	if localRepositoryRequiresSudo(cfg, h.rt) {
@@ -144,13 +155,22 @@ func (h *HealthRunner) run(req *HealthRequest) (*Report, int) {
 		visibleRevisions = h.runStatusChecks(report, req, cfg, plan, state, dup)
 	}
 	if req.Command == "doctor" || req.Command == "verify" {
-		h.runDoctorChecks(report, req, cfg, plan, dup)
+		h.runDoctorChecks(report, req, cfg, plan)
 	}
 	if req.Command == "verify" {
 		h.runVerifyChecks(report, cfg, dup, visibleRevisions)
 	}
 
-	if err := workflow.UpdateHealthCheckState(h.meta, req.Label, req.Target(), req.Command, checkedAt); err != nil {
+	stateKind := req.Command
+	if report.VerificationPassed {
+		stateKind = "verify_success"
+		report.LastSuccessfulVerifyAt = formatReportTime(checkedAt)
+		if req.Chunks {
+			stateKind = "chunks_success"
+			report.LastSuccessfulChunkVerifyAt = formatReportTime(checkedAt)
+		}
+	}
+	if err := workflow.UpdateHealthCheckState(h.meta, req.Label, req.Target(), stateKind, checkedAt); err != nil {
 		report.AddCheck("Health state", "warn", err.Error())
 	}
 

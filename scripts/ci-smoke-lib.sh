@@ -56,7 +56,21 @@ ci_install_binary() {
 ci_install_fake_duplicacy() {
     cat >/usr/local/bin/duplicacy <<'EOF'
 #!/bin/sh
-echo "duplicacy ci stub"
+set -eu
+[ -f .duplicacy/preferences ] || exit 1
+case "$*" in
+    "-no-script list")
+        echo "Snapshot data revision 1 created at 2025-01-01 00:00"
+        echo "Snapshot data revision 2 created at 2026-09-01 00:00"
+        ;;
+    "-no-script prune -keep 0:365 -dry-run")
+        echo "Deleting snapshot data at revision 1"
+        ;;
+    *)
+        echo "Unexpected native command in CI smoke" >&2
+        exit 1
+        ;;
+esac
 EOF
     chmod 0755 /usr/local/bin/duplicacy
 }

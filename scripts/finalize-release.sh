@@ -102,20 +102,14 @@ REMOTE_DIR="$REMOTE_ROOT/latest/$TAG"
 [ -f "$VERIFY_SCRIPT" ] || fail "verify script not found: $VERIFY_SCRIPT"
 [ -f "$BOARD_AUDIT_SCRIPT" ] || fail "project board audit script not found: $BOARD_AUDIT_SCRIPT"
 
+set -- --tag "$TAG" --repo "$REPO" --host "$HOST" --remote-root "$REMOTE_ROOT"
 if [ -n "$STAGE_DIR" ]; then
-    sh "$MIRROR_SCRIPT" \
-        --tag "$TAG" \
-        --repo "$REPO" \
-        --host "$HOST" \
-        --remote-root "$REMOTE_ROOT" \
-        --stage-dir "$STAGE_DIR"
-else
-    sh "$MIRROR_SCRIPT" \
-        --tag "$TAG" \
-        --repo "$REPO" \
-        --host "$HOST" \
-        --remote-root "$REMOTE_ROOT"
+    set -- "$@" --stage-dir "$STAGE_DIR"
 fi
+if [ "$VERIFY_ATTESTATIONS" -eq 0 ]; then
+    set -- "$@" --skip-attestations
+fi
+sh "$MIRROR_SCRIPT" "$@"
 
 if [ "$VERIFY_ATTESTATIONS" -eq 1 ]; then
     sh "$VERIFY_SCRIPT" \
@@ -155,6 +149,6 @@ echo "Issue comment:"
 echo "$TAG release closure complete."
 echo
 echo "- GitHub release: $RELEASE_URL"
-echo "- NAS mirror: $HOST:$REMOTE_DIR"
+echo "- NAS mirror: $HOST:$REMOTE_DIR (nine files verified by SHA-256)"
 echo "- Full release verification: passed with \`$VERIFY_COMMAND\`"
 echo "- Release attestations: $ATTESTATION_RESULT"

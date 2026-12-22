@@ -14,7 +14,7 @@ func TestRestorePromptPureHelpers(t *testing.T) {
 		input string
 		want  string
 	}{
-		{" docs/readme.md ", "docs/readme.md"},
+		{" docs/readme.md ", " docs/readme.md "},
 		{"docs/../photos/image.jpg", "photos/image.jpg"},
 		{"", ""},
 	} {

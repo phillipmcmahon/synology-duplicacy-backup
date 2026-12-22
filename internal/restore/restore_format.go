@@ -36,6 +36,9 @@ func confirmRestoreRun(rt Env, report *restoreRunReport) (bool, error) {
 	return answer == "y" || answer == "yes", nil
 }
 
+const manualCopyBack = "manual only, preview with rsync --dry-run first"
+const copyBackCaution = "rsync -rt skips symbolic links. Check new file permissions, ownership and DSM ACLs."
+
 func formatRestorePlan(report *restorePlanReport) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Restore plan for %s/%s\n", report.Label, report.Target)
@@ -75,6 +78,7 @@ func formatRestorePlan(report *restorePlanReport) string {
 		{Label: "Full Restore", Value: report.FullRestore},
 		{Label: "Selective Restore", Value: report.SelectiveRestore},
 		{Label: "Copy Back Preview", Value: report.CopyBackPreview},
+		{Label: "Copy Back Checks", Value: copyBackCaution},
 	})
 	writeRestoreSafetySection(&b, "inspect restored data first; use rsync --dry-run before live changes", report.DocumentationPath)
 	return b.String()
@@ -125,11 +129,13 @@ func formatRestoreRun(report *restoreRunReport) string {
 	writeRestoreSection(&b, "Workspace", []SummaryLine{
 		{Label: "Path", Value: report.Workspace},
 		{Label: "Prepared", Value: fmt.Sprintf("%t", report.WorkspacePrepared)},
+		{Label: "Permissions", Value: "private drill modes, no DSM ACL replay"},
 		{Label: "Rule", Value: "restored files stay in the workspace until an operator manually copies them back"},
 	})
 	writeRestoreSection(&b, "Restore", []SummaryLine{
 		{Label: "Revision", Value: strconv.Itoa(report.Revision)},
 		{Label: "Path", Value: report.RestorePath},
+		{Label: "Manifest", Value: fmt.Sprintf("duplicacy -no-script cat -r %d", report.Revision)},
 		{Label: "Command", Value: report.Command},
 		{Label: "Dry Run", Value: fmt.Sprintf("%t", report.DryRun)},
 		{Label: "Result", Value: report.Result},
@@ -139,7 +145,8 @@ func formatRestoreRun(report *restoreRunReport) string {
 	}
 	writeRestoreSection(&b, "Safety", []SummaryLine{
 		{Label: "Live Source", Value: "not modified"},
-		{Label: "Copy Back", Value: "manual only; inspect restored data and use rsync --dry-run first"},
+		{Label: "Copy Back", Value: manualCopyBack},
+		{Label: "Copy Back Checks", Value: copyBackCaution},
 		{Label: "Guide", Value: report.Guide},
 	})
 	return b.String()
@@ -157,6 +164,7 @@ func formatRestoreBatchRun(report *restoreBatchRunReport) string {
 	})
 	writeRestoreSection(&b, "Workspace", []SummaryLine{
 		{Label: "Path", Value: report.Workspace},
+		{Label: "Permissions", Value: "private drill modes, no DSM ACL replay"},
 		{Label: "Rule", Value: "restored files stay in the workspace until an operator manually copies them back"},
 	})
 	selectionLines := []SummaryLine{{Label: "Revision", Value: strconv.Itoa(report.Revision)}}
@@ -174,7 +182,8 @@ func formatRestoreBatchRun(report *restoreBatchRunReport) string {
 	writeRestoreSection(&b, "Results", resultLines)
 	writeRestoreSection(&b, "Safety", []SummaryLine{
 		{Label: "Live Source", Value: "not modified"},
-		{Label: "Copy Back", Value: "manual only; inspect restored data and use rsync --dry-run first"},
+		{Label: "Copy Back", Value: manualCopyBack},
+		{Label: "Copy Back Checks", Value: copyBackCaution},
 		{Label: "Guide", Value: report.Guide},
 	})
 	return b.String()
@@ -232,7 +241,8 @@ func formatRestoreSelect(report *restoreSelectReport) string {
 	writeRestoreSection(&b, "Safety", []SummaryLine{
 		{Label: "Command Model", Value: "restore select previews explicit restore run commands; restore run prepares the workspace and restores only there"},
 		{Label: "Restore Execution", Value: "not performed unless you confirm after reviewing the commands"},
-		{Label: "Copy Back", Value: "manual only; inspect restored data and use rsync --dry-run first"},
+		{Label: "Copy Back", Value: manualCopyBack},
+		{Label: "Copy Back Checks", Value: copyBackCaution},
 		{Label: "Guide", Value: report.Guide},
 	})
 	return b.String()

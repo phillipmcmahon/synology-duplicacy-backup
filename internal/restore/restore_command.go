@@ -138,14 +138,14 @@ func executeRestoreRun(req *RestoreRequest, rt Env, deps RestoreDeps, ctx *resto
 	defer cleanup()
 	interrupt.setCurrent(1, 1, inputs.RestorePath)
 	inputs.Context = runCtx
-	output, err := executeRestoreRunConfirmed(req, rt, deps, ctx, inputs, true)
+	result, err := executeRestoreRunConfirmed(req, rt, deps, ctx, inputs, true)
 	if err == nil {
 		interrupt.setCompleted(1, 1)
 	}
-	return output, err
+	return formatRestoreRun(result), err
 }
 
-func executeRestoreRunConfirmed(req *RestoreRequest, rt Env, deps RestoreDeps, ctx *restoreRunContext, inputs restoreRunInputs, printRunProgress bool) (string, error) {
+func executeRestoreRunConfirmed(req *RestoreRequest, rt Env, deps RestoreDeps, ctx *restoreRunContext, inputs restoreRunInputs, printRunProgress bool) (*restoreRunReport, error) {
 	report := newRestoreRunReport(req, ctx.plan, ctx.storage, inputs.Workspace, inputs.Revision, inputs.RestorePath, inputs.DryRun)
 	startedAt := rt.Now()
 	if printRunProgress {
@@ -162,20 +162,19 @@ func executeRestoreRunConfirmed(req *RestoreRequest, rt Env, deps RestoreDeps, c
 		deps.Progress.PrintStatus("Preparing drill workspace")
 	}
 	if err := prepareRestoreWorkspace(inputs.Workspace, ctx.storage, ctx.secrets); err != nil {
-		return "", err
+		report.Result = "Failed"
+		report.Output = "Failed to prepare drill workspace: " + err.Error()
+		return report, err
 	}
+	ctx.prepared = true
 	report.WorkspacePrepared = true
 	if !inputs.DeferOwnershipRepair {
 		if err := restoreWorkspaceProfileOwnership(ctx.meta, inputs.Workspace); err != nil {
-			return formatRestoreRun(report), err
+			return report, err
 		}
 	}
 
 	dup := duplicacy.NewWorkspaceSetup(inputs.Workspace, ctx.storage, false, deps.NewRunner())
-	// Restore drills always write to an operator-owned inspection workspace;
-	// replaying archived UID/GID metadata would either fail or leave ownership
-	// inconsistent with the manual copy-back model.
-	dup.IgnoreOwner = true
 	stopActivity := func() {}
 	if !inputs.SuppressRestoreActivity {
 		stopActivity = deps.Progress.StartActivity(restoreProgressActivity(inputs))
@@ -184,7 +183,7 @@ func executeRestoreRunConfirmed(req *RestoreRequest, rt Env, deps RestoreDeps, c
 	if runContext == nil {
 		runContext = context.Background()
 	}
-	output, err := dup.RestoreRevisionContext(runContext, inputs.Revision, inputs.RestorePath)
+	output, err := ctx.restoreDrill(runContext, dup, inputs.Revision, inputs.RestorePath)
 	stopActivity()
 	if err != nil {
 		ownershipErr := error(nil)
@@ -194,25 +193,31 @@ func executeRestoreRunConfirmed(req *RestoreRequest, rt Env, deps RestoreDeps, c
 		report.Result = "Failed"
 		if errors.Is(err, context.Canceled) {
 			report.Result = "Interrupted"
-			err = ErrRestoreInterrupted
+			err = errors.Join(ErrRestoreInterrupted, err)
+		}
+		if strings.TrimSpace(output) == "" {
+			output = "Restore failed: " + err.Error()
 		}
 		report.Output = restoreOutputForReport(output, false)
+		if ctx.selections != nil {
+			report.Output += "\nIncomplete restore for " + restoreProgressPath(inputs.RestorePath) + ". Inspect the workspace before retrying."
+		}
 		if ownershipErr != nil {
 			err = fmt.Errorf("%w; additionally failed to set restore workspace ownership: %v", err, ownershipErr)
 		}
-		return formatRestoreRun(report), err
+		return report, err
 	}
 	if !inputs.DeferOwnershipRepair {
 		if err := restoreWorkspaceProfileOwnership(ctx.meta, inputs.Workspace); err != nil {
 			report.Result = "Ownership repair failed"
 			report.Output = restoreOutputForReport(output, true)
-			return formatRestoreRun(report), err
+			return report, err
 		}
 	}
 	report.Result = "Restored into workspace"
 	report.Output = restoreOutputForReport(output, true)
 	success = true
-	return formatRestoreRun(report), nil
+	return report, nil
 }
 
 func handleRestoreSelect(req *RestoreRequest, meta Metadata, rt Env, deps RestoreDeps) (string, error) {
@@ -312,6 +317,7 @@ func runRestoreSelectExecution(ctx *restoreExecutionContext, req *RestoreRequest
 		Guide:        "docs/restore-drills.md",
 	}
 	runCtx := &restoreRunContext{
+		paths:     restorePaths,
 		plan:      ctx.plan,
 		storage:   ctx.cfg.Storage,
 		secrets:   ctx.secrets,
@@ -333,7 +339,7 @@ func runRestoreSelectExecution(ctx *restoreExecutionContext, req *RestoreRequest
 		if suppressPerPathProgress {
 			stopActivity = deps.Progress.StartSelectionActivity(i+1, len(restorePaths), restorePath)
 		}
-		runOutput, err := executeRestoreRunConfirmed(req, rt, deps, runCtx, restoreRunInputs{
+		runReport, err := executeRestoreRunConfirmed(req, rt, deps, runCtx, restoreRunInputs{
 			Revision:                revision.Revision,
 			RestorePath:             restorePath,
 			Workspace:               commandWorkspace,
@@ -346,17 +352,19 @@ func runRestoreSelectExecution(ctx *restoreExecutionContext, req *RestoreRequest
 		stopActivity()
 		pathResult := restoreBatchPathResult{
 			Path:   restorePath,
-			Result: restoreResultFromOutput(runOutput),
+			Result: runReport.Result,
 		}
 		if err != nil {
 			if errors.Is(err, ErrRestoreInterrupted) || errors.Is(err, context.Canceled) {
 				pathResult.Result = "Interrupted"
-				err = ErrRestoreInterrupted
+				err = errors.Join(ErrRestoreInterrupted, err)
 			}
-			if ownershipErr := restoreWorkspaceProfileOwnership(runCtx.meta, commandWorkspace); ownershipErr != nil {
-				err = fmt.Errorf("%w; additionally failed to set restore workspace ownership: %v", err, ownershipErr)
+			if runCtx.prepared {
+				if ownershipErr := restoreWorkspaceProfileOwnership(runCtx.meta, commandWorkspace); ownershipErr != nil {
+					err = fmt.Errorf("%w; additionally failed to set restore workspace ownership: %v", err, ownershipErr)
+				}
 			}
-			pathResult.Output = restoreDuplicacyOutputFromRestoreRun(runOutput)
+			pathResult.Output = runReport.Output
 			batchReport.Results = append(batchReport.Results, pathResult)
 			return formatRestoreBatchRun(batchReport), err
 		}
@@ -368,41 +376,4 @@ func runRestoreSelectExecution(ctx *restoreExecutionContext, req *RestoreRequest
 	}
 	success = true
 	return formatRestoreBatchRun(batchReport), nil
-}
-
-func restoreDuplicacyOutputFromRestoreRun(output string) string {
-	const section = "Section: Duplicacy Summary"
-	index := strings.Index(output, section)
-	if index == -1 {
-		return ""
-	}
-	lines := strings.Split(output[index+len(section):], "\n")
-	values := make([]string, 0, len(lines))
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		if strings.HasPrefix(line, "Section: ") {
-			break
-		}
-		if strings.HasPrefix(line, "Output") {
-			_, value, _ := strings.Cut(line, ":")
-			values = append(values, strings.TrimSpace(value))
-			continue
-		}
-		values = append(values, line)
-	}
-	return strings.Join(values, "\n")
-}
-
-func restoreResultFromOutput(output string) string {
-	for _, line := range strings.Split(output, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "Result") && strings.Contains(line, ":") {
-			_, value, _ := strings.Cut(line, ":")
-			return strings.TrimSpace(value)
-		}
-	}
-	return "Completed"
 }

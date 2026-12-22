@@ -93,7 +93,7 @@ Operational rules:
 | `common.filter` | No | Default Duplicacy filter pattern |
 | `common.threads` | Yes for backup unless set on the storage entry | Duplicacy threads; power of 2, max 16 |
 | `common.prune` | Yes for prune unless set on the storage entry | Duplicacy prune policy |
-| `common.log_retention_days` | No | Log retention days; default `30` |
+| `common.log_retention_days` | No | Days to retain runtime logs for each label and storage, default `30`. Set `0` to disable automatic removal. |
 | `common.safe_prune_max_delete_percent` | No | Default `10` |
 | `common.safe_prune_max_delete_count` | No | Default `25` |
 | `common.safe_prune_min_total_for_percent` | No | Default `20` |
@@ -113,6 +113,12 @@ The optional `[health]` table controls read-only health checks:
 | `freshness_fail_hours` | No | Fail when the latest known successful backup is older than this |
 | `doctor_warn_after_hours` | No | Warn when `health doctor` has not been run recently |
 | `verify_warn_after_hours` | No | Warn when `health verify` has not been run recently |
+
+The default `health verify` checks whether visible revisions reference
+existing chunks. Add `--chunks` to download and verify chunk contents using
+a fresh verification cache. Budget for network traffic and storage reads.
+A restore drill also checks that the selected data can be written to and
+read from the recovery workspace.
 
 ## Notifications
 
@@ -134,6 +140,11 @@ Runtime operations stay opt-in. Adding `backup`, `prune`, or
 `cleanup-storage` to `send_for` enables notifications for those failure
 events while preserving the default health-only behaviour for existing
 configs.
+
+Configure the final POST endpoint for webhooks and the direct server URL
+for `ntfy`. Both require a direct HTTP 2xx response within the 10-second
+client timeout. The client rejects redirects, including redirects to a login
+page or from HTTP to HTTPS.
 
 Initial destination patterns:
 
@@ -413,6 +424,12 @@ validation.
 
 ## Secrets
 
+Before invoking a backend that requires storage credentials, the wrapper
+checks both required keys for non-blank values. This applies to validation,
+backup, retention, health and restore operations that read those credentials.
+A path-based repository uses filesystem access. Its notification settings can
+still require a secrets file.
+
 Known Duplicacy backends that require runtime storage keys load them from, and
 authenticated notification delivery can optionally read storage-scoped tokens
 from:
@@ -479,17 +496,52 @@ They only need a matching secrets file if a notifying storage entry uses
 
 ## Safe Prune Thresholds
 
+Set `common.prune` or a `storage.<name>.prune` override to one or more
+`-keep <interval>:<age>` pairs. Both values are whole days. Ages must be
+positive and strictly decreasing. An interval of zero removes eligible
+revisions older than that age, subject to Duplicacy's retention rules.
+For example, `-keep 0:365 -keep 7:30` removes eligible revisions older than
+365 days and keeps one per seven days in the older-than-30-day band below
+that cut-off. Revisions within the last 30 days stay outside both rules.
+
+`config validate` and `prune` reject malformed schedules and unsupported
+flags such as `-r` and `-dry-run` in the policy. The supported modifiers are
+`-all`, `-exclusive` and `-exhaustive`. Use the wrapper option `--dry-run`
+on the command line to inspect a real preview. With `-all`, the wrapper
+counts distinct snapshot ID and revision pairs across the same scope.
+
+The wrapper enforces both limits when the minimum total is met. Below that
+minimum the count limit still applies. An exact match to a limit is allowed.
+
+
 | Threshold | Default | Description |
 |---|---|---|
 | Max Delete Count | 25 | Maximum revisions a prune may delete |
 | Max Delete Percent | 10% | Maximum percentage of revisions a prune may delete |
 | Min total for % check | 20 | Percentage threshold only applies at or above this total revision count |
 
-Use `prune --force` to override threshold enforcement.
+A failed or contradictory inventory normally stops the job. `prune --force`
+can override the thresholds and a failed listing command during application.
+It cannot authorise an unrecognised successful listing, an inconsistent
+preview or an invalid policy. A preview needs a readable inventory even
+when `--force` is supplied.
+
+Ordinary prune saves numeric fossil collection records under
+`state/fossils-<digest>/` in the operator profile. The digest is the SHA-256
+of the configured storage string, including the backend path. Use the same
+operator profile and storage string on subsequent runs. Changing either can
+separate retention jobs from records needed to reclaim old data. Keep this
+directory when moving the profile. The wrapper discards temporary credentials
+with the work directory.
+
+`cleanup-storage` is a separate exhaustive, exclusive maintenance command.
+Its `--dry-run` displays the planned commands without scanning storage.
+Stop other writers before any exclusive operation, including a policy with
+`-exclusive`. Local locks cannot coordinate other machines or profiles.
 
 ## Health State
 
-Successful runs update a storage-specific state file under:
+The wrapper stores runtime results and health timestamps together in the operator profile.
 
 ```text
 $HOME/.local/state/duplicacy-backup/state/<label>.<storage>.json
@@ -507,11 +559,32 @@ Root-required commands started with `sudo` from the operator account still write
 state under the operator profile. The files are kept at mode `0600` and owned by
 the operator user so later non-root commands can read the same state.
 
+The state file records the last verification attempt in `last_verify_at`.
+The cadence warning uses the previous recorded attempt. A completed,
+passing check updates `last_successful_verify_at`. Only a successful
+`--chunks` check also updates `last_successful_chunk_verify_at`. An attempt
+can therefore be recent while the last successful content check is old
+or unavailable.
+
+## Runtime Logs and Locks
+
+Runtime jobs write daily logs to
+`$HOME/.local/state/duplicacy-backup/logs/duplicacy-backup.<label>.<storage>-YYYYMMDD.log`
+by default. `XDG_STATE_HOME` overrides the state root for logs, locks and
+state files. Retention applies only to dated logs for that exact label and
+storage. Previous shared logs and other commands' profile logs remain
+outside these per-job policies.
+
+A persistent `.guard` file supports a kernel lock. Its presence alone says
+nothing about whether a job is running. Keep it in place. The wrapper also
+records a diagnostic PID while a job owns the corresponding lock. State
+updates use a separate guard and publish complete JSON by atomic rename.
+
 ## Conditional Validation
 
 | Validation | Runs when |
 |---|---|
-| `duplicacy` binary check | backup or prune |
+| `duplicacy` binary check | backup, prune or cleanup-storage |
 | `btrfs` binary check | backup |
 | threads validation | `config validate`, backup |
 | prune policy syntax validation | `config validate`, prune |
@@ -570,6 +643,8 @@ When `config validate` can stat a configured `source_path`, Btrfs source
 validation is mandatory and fails if the path is not on Btrfs or is not a
 subvolume root. Backup uses the same requirement before snapshot work starts,
 then relies on sudo/root execution for complete source-tree read access.
+Backup and `health doctor` probe the volume that will contain the snapshot.
+For a source under `/volume2`, the relevant volume is `/volume2`.
 
 Conditional lines may be reported as `Not checked` when their prerequisite
 input is unavailable, such as a missing or non-stat-accessible `source_path`.

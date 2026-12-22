@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -59,6 +60,8 @@ type RevisionCheckResult struct {
 
 // Setup represents a duplicacy working environment.
 type Setup struct {
+	// Context controls the lifetime of native commands for this job.
+	Context        context.Context
 	WorkRoot       string // Top-level temp work dir
 	DuplicacyRoot  string // Where duplicacy runs from (contains .duplicacy/)
 	DuplicacyDir   string // .duplicacy directory
@@ -120,6 +123,13 @@ func NewWorkspaceSetup(workspace, storage string, dryRun bool, runner execpkg.Ru
 		DryRun:         dryRun,
 		Runner:         runner,
 	}
+}
+
+func (s *Setup) commandContext() context.Context {
+	if s.Context != nil {
+		return s.Context
+	}
+	return context.Background()
 }
 
 // CreateDirs creates the duplicacy working directories.
@@ -224,26 +234,26 @@ func (s *Setup) SetPermissions() error {
 // Stdout and stderr from the duplicacy command are returned for the
 // coordinator to display.
 func (s *Setup) RunBackup(threads int) (string, string, error) {
-	args := []string{"backup", "-stats", "-threads", strconv.Itoa(threads)}
+	args := []string{"-log", "backup", "-stats", "-threads", strconv.Itoa(threads)}
 
 	if s.DryRun {
 		return "", "", nil
 	}
 
-	stdout, stderr, err := s.Runner.RunInDir(context.Background(), s.DuplicacyRoot, "duplicacy", args...)
+	stdout, stderr, err := s.Runner.RunInDir(s.commandContext(), s.DuplicacyRoot, "duplicacy", args...)
 	if err != nil {
 		return stdout, stderr, apperrors.NewBackupError("run", fmt.Errorf("backup command failed: %w", err), "threads", strconv.Itoa(threads))
 	}
 	return stdout, stderr, nil
 }
 
-// ValidateRepo runs `duplicacy list -files` to verify the repo is valid.
+// ValidateRepo runs `duplicacy list` to check access without downloading historical file lists.
 func (s *Setup) ValidateRepo() error {
 	if s.DryRun {
 		return nil
 	}
 
-	_, _, err := s.Runner.RunInDir(context.Background(), s.DuplicacyRoot, "duplicacy", "list", "-files")
+	_, _, err := s.Runner.RunInDir(s.commandContext(), s.DuplicacyRoot, "duplicacy", "-no-script", "list")
 	if err != nil {
 		return apperrors.NewPruneError("validate-repo", fmt.Errorf("repository validation failed - may need initialization"))
 	}
@@ -259,7 +269,7 @@ func (s *Setup) ProbeRepository() (RepositoryProbeState, string, error) {
 		return RepositoryAccessible, "", nil
 	}
 
-	stdout, stderr, err := s.Runner.RunInDir(context.Background(), s.DuplicacyRoot, "duplicacy", "list", "-files")
+	stdout, stderr, err := s.Runner.RunInDir(s.commandContext(), s.DuplicacyRoot, "duplicacy", "-no-script", "list")
 	combined := stdout + stderr
 	if err == nil {
 		return RepositoryAccessible, combined, nil
@@ -278,23 +288,8 @@ func (s *Setup) GetTotalRevisionCount() (int, string, error) {
 		return 0, "", nil
 	}
 
-	stdout, stderr, err := s.Runner.RunInDir(context.Background(), s.DuplicacyRoot, "duplicacy", "list")
-	combined := stdout + stderr
-	if err != nil {
-		return 0, combined, apperrors.NewPruneError("revision-count", fmt.Errorf("failed to list revisions for percentage calculation (fail-closed)"))
-	}
-
-	// Count unique revision numbers
-	seen := make(map[int]bool)
-	for _, match := range revisionRegex.FindAllStringSubmatch(combined, -1) {
-		if len(match) > 1 {
-			if n, err := strconv.Atoi(match[1]); err == nil {
-				seen[n] = true
-			}
-		}
-	}
-
-	return len(seen), combined, nil
+	revisions, output, err := s.pruneInventory(false)
+	return len(revisions), output, err
 }
 
 // GetLatestRevision returns the highest revision number reported by
@@ -304,7 +299,7 @@ func (s *Setup) GetLatestRevision() (int, string, error) {
 		return 0, "", nil
 	}
 
-	stdout, stderr, err := s.Runner.RunInDir(context.Background(), s.DuplicacyRoot, "duplicacy", "list")
+	stdout, stderr, err := s.Runner.RunInDir(s.commandContext(), s.DuplicacyRoot, "duplicacy", "-no-script", "list")
 	combined := stdout + stderr
 	if err != nil {
 		return 0, combined, apperrors.NewPruneError("revision-latest", fmt.Errorf("failed to list revisions for latest revision inspection"))
@@ -342,7 +337,7 @@ func (s *Setup) ListVisibleRevisions() ([]RevisionInfo, string, error) {
 		return nil, "", nil
 	}
 
-	stdout, stderr, err := s.Runner.RunInDir(context.Background(), s.DuplicacyRoot, "duplicacy", "list")
+	stdout, stderr, err := s.Runner.RunInDir(s.commandContext(), s.DuplicacyRoot, "duplicacy", "-no-script", "list")
 	combined := stdout + stderr
 	if err != nil {
 		return nil, combined, apperrors.NewPruneError("revision-list", fmt.Errorf("failed to list visible revisions for integrity inspection"))
@@ -355,7 +350,7 @@ func (s *Setup) ListRevisionFiles(revision int) (string, error) {
 		return "", nil
 	}
 
-	stdout, stderr, err := s.Runner.RunInDir(context.Background(), s.DuplicacyRoot, "duplicacy", "list", "-files", "-r", strconv.Itoa(revision))
+	stdout, stderr, err := s.Runner.RunInDir(s.commandContext(), s.DuplicacyRoot, "duplicacy", "-no-script", "list", "-files", "-r", strconv.Itoa(revision))
 	combined := stdout + stderr
 	if err != nil {
 		return combined, apperrors.NewBackupError("restore-list-files", fmt.Errorf("failed to list files for revision %d", revision))
@@ -368,19 +363,32 @@ func (s *Setup) RestoreRevision(revision int, relativePath string) (string, erro
 }
 
 func (s *Setup) RestoreRevisionContext(ctx context.Context, revision int, relativePath string) (string, error) {
-	if s.DryRun {
-		return "", nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
 	args := []string{"restore", "-r", strconv.Itoa(revision), "-stats"}
 	if s.IgnoreOwner {
 		args = append(args, "-ignore-owner")
 	}
 	if strings.TrimSpace(relativePath) != "" {
 		args = append(args, "--", relativePath)
+	}
+	return s.runRestore(ctx, revision, args)
+}
+
+// DrillRestoreArgs is shared by the command preview and the actual restore.
+// Never trust a size and timestamp match in a partially restored workspace.
+func DrillRestoreArgs(revision int, filters ...string) []string {
+	return append([]string{"-no-script", "restore", "-r", strconv.Itoa(revision), "-stats", "-ignore-owner", "-hash", "--"}, filters...)
+}
+
+func (s *Setup) RestoreDrillContext(ctx context.Context, revision int, filters ...string) (string, error) {
+	return s.runRestore(ctx, revision, DrillRestoreArgs(revision, filters...))
+}
+
+func (s *Setup) runRestore(ctx context.Context, revision int, args []string) (string, error) {
+	if s.DryRun {
+		return "", nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	stdout, stderr, err := s.Runner.RunInDir(ctx, s.DuplicacyRoot, "duplicacy", args...)
 	combined := stdout + stderr
@@ -395,20 +403,6 @@ func (s *Setup) RestoreRevisionContext(ctx context.Context, revision int, relati
 		return combined, apperrors.NewBackupError("restore-run", fmt.Errorf("failed to restore revision %d", revision))
 	}
 	return combined, nil
-}
-
-func (s *Setup) CheckVisibleRevisions() ([]RevisionCheckResult, string, error) {
-	if s.DryRun {
-		return nil, "", nil
-	}
-
-	stdout, stderr, err := s.Runner.RunInDir(context.Background(), s.DuplicacyRoot, "duplicacy", "check", "-persist")
-	combined := stdout + stderr
-	results := parseRevisionCheckResults(combined)
-	if err != nil && len(results) == 0 {
-		return nil, combined, apperrors.NewPruneError("revision-check", fmt.Errorf("failed to complete the storage integrity check"))
-	}
-	return results, combined, nil
 }
 
 func parseRevisionCreatedAt(value string) (time.Time, error) {
@@ -591,50 +585,56 @@ func (s *Setup) SafePrunePreview(pruneArgs []string, minTotalForPercent int) (*P
 		return &PrunePreview{}, nil
 	}
 
-	args := append([]string{"prune"}, pruneArgs...)
+	args := append([]string{"-no-script", "prune"}, pruneArgs...)
 	args = append(args, "-dry-run")
 
-	stdout, stderr, err := s.Runner.RunInDir(context.Background(), s.DuplicacyRoot, "duplicacy", args...)
+	stdout, stderr, err := s.Runner.RunInDir(s.commandContext(), s.DuplicacyRoot, "duplicacy", args...)
 	combined := stdout + stderr
 	if err != nil {
 		return nil, apperrors.NewPruneError("safe-preview", fmt.Errorf("safe prune preview failed"), "args", strings.Join(args, " "))
 	}
 
-	// Count deletion lines
-	deleteCount := len(deleteRegex.FindAllString(combined, -1))
-
-	// Get total revision count
-	totalCount, revOutput, revErr := s.GetTotalRevisionCount()
-
-	preview := &PrunePreview{
-		DeleteCount:    deleteCount,
-		Output:         combined,
-		RevisionOutput: revOutput,
+	all := slices.Contains(pruneArgs, "-all")
+	deletes, err := previewDeletes(combined, all)
+	if err != nil {
+		return nil, apperrors.NewPruneError("safe-preview", err)
 	}
-
+	inventory, revOutput, revErr := s.pruneInventory(all)
+	preview := &PrunePreview{
+		DeleteCount: len(deletes), Output: combined, RevisionOutput: revOutput,
+	}
 	if revErr != nil {
+		// Preserve explicit --force semantics only for a failed listing command.
+		// Inconsistent or unrecognisable successful output is never safe to apply.
+		if errors.Is(revErr, errPruneInventory) || s.commandContext().Err() != nil {
+			return nil, revErr
+		}
 		preview.RevisionCountFailed = true
-	} else {
-		preview.TotalRevisions = totalCount
-		if totalCount >= minTotalForPercent && totalCount > 0 {
-			preview.DeletePercent = deleteCount * 100 / totalCount // truncated; display only
-			preview.PercentEnforced = true
+		return preview, nil
+	}
+	for key := range deletes {
+		if !inventory[key] {
+			return nil, apperrors.NewPruneError("safe-preview", fmt.Errorf("preview includes a revision absent from the matching inventory, refusing to apply"))
 		}
 	}
-
+	preview.TotalRevisions = len(inventory)
+	if len(inventory) >= minTotalForPercent && len(inventory) > 0 {
+		preview.DeletePercent = len(deletes) * 100 / len(inventory)
+		preview.PercentEnforced = true
+	}
 	return preview, nil
 }
 
 // RunPrune executes `duplicacy prune` with the given arguments.
 // Stdout and stderr are returned for the coordinator to display.
 func (s *Setup) RunPrune(pruneArgs []string) (string, string, error) {
-	args := append([]string{"prune"}, pruneArgs...)
+	args := append([]string{"-log", "prune"}, pruneArgs...)
 
 	if s.DryRun {
 		return "", "", nil
 	}
 
-	stdout, stderr, err := s.Runner.RunInDir(context.Background(), s.DuplicacyRoot, "duplicacy", args...)
+	stdout, stderr, err := s.Runner.RunInDir(s.commandContext(), s.DuplicacyRoot, "duplicacy", args...)
 	if err != nil {
 		return stdout, stderr, apperrors.NewPruneError("run", fmt.Errorf("prune command failed: %w", err), "args", strings.Join(args, " "))
 	}
@@ -644,13 +644,13 @@ func (s *Setup) RunPrune(pruneArgs []string) (string, string, error) {
 // RunCleanupStorage executes `duplicacy prune -exhaustive -exclusive`.
 // Stdout and stderr are returned for the coordinator to display.
 func (s *Setup) RunCleanupStorage() (string, string, error) {
-	args := []string{"prune", "-exhaustive", "-exclusive"}
+	args := []string{"-log", "prune", "-exhaustive", "-exclusive"}
 
 	if s.DryRun {
 		return "", "", nil
 	}
 
-	stdout, stderr, err := s.Runner.RunInDir(context.Background(), s.DuplicacyRoot, "duplicacy", args...)
+	stdout, stderr, err := s.Runner.RunInDir(s.commandContext(), s.DuplicacyRoot, "duplicacy", args...)
 	if err != nil {
 		return stdout, stderr, apperrors.NewPruneError("cleanup-storage", fmt.Errorf("storage cleanup command failed: %w", err))
 	}

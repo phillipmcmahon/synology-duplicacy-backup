@@ -114,8 +114,13 @@ func (u *Updater) detectManagedLayoutFor(operation string) (*managedLayout, erro
 		}
 		stablePath = commandPath
 	}
-	if !versionedBinaryPattern.MatchString(filepath.Base(resolvedPath)) {
-		return nil, fmt.Errorf("update only supports the managed install layout; resolved executable is %s", resolvedPath)
+	version := installedVersionFromPath(resolvedPath)
+	filename, err := assetNameForPlatform(version, u.Runtime.GOOS, u.Runtime.GOARCH)
+	if err != nil {
+		return nil, err
+	}
+	if version == "" || filepath.Base(resolvedPath) != strings.TrimSuffix(filename, ".tar.gz") || !managedCommandMatches(stablePath, resolvedPath) {
+		return nil, fmt.Errorf("%s requires the managed install layout: %s must link through current to the running binary for this platform", operation, stablePath)
 	}
 	return &managedLayout{
 		ExecutablePath: stablePath,
@@ -123,6 +128,30 @@ func (u *Updater) detectManagedLayoutFor(operation string) (*managedLayout, erro
 		InstallRoot:    filepath.Dir(resolvedPath),
 		BinDir:         filepath.Dir(stablePath),
 	}, nil
+}
+
+// Resolve directory aliases (common under /usr/local on DSM), but require
+// each final component to be the documented link, with no intermediate hop.
+func linksDirectlyTo(link, want string) bool {
+	target, err := os.Readlink(link)
+	if err != nil {
+		return false
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(link), target)
+	}
+	dir, err := filepath.EvalSymlinks(filepath.Dir(target))
+	return err == nil && filepath.Join(dir, filepath.Base(target)) == want
+}
+
+func executableBinary(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular() && info.Size() > 0 && info.Mode().Perm()&0111 != 0
+}
+
+func managedCommandMatches(stable, binary string) bool {
+	current := filepath.Join(filepath.Dir(binary), "current")
+	return linksDirectlyTo(stable, current) && linksDirectlyTo(current, binary) && executableBinary(binary)
 }
 
 func (u *Updater) stableCommandPathFor(operation, resolvedExecutable string) (string, error) {

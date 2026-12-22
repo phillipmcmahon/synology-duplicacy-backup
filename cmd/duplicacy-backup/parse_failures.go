@@ -22,6 +22,11 @@ func buildRequest(args []string, meta workflow.Metadata, rt workflow.Env) (*comm
 	}
 
 	failureContext := command.ParseFailureContext(args)
+	if failureContext.Kind == command.FailureRequestHealth {
+		healthReq := healthpkg.NewHealthRequest(failureContext.Request)
+		healthReq.JSONSummary = failureContext.JSONSummary
+		return nil, writeHealthFailure(&healthReq, rt, operator.Message(err))
+	}
 	if !failureContext.JSONSummary {
 		writeDirectError("%s", operator.Message(err))
 		var requestErr *workflow.RequestError
@@ -35,10 +40,6 @@ func buildRequest(args []string, meta workflow.Metadata, rt workflow.Env) (*comm
 	writeDirectError("%s", operator.Message(err))
 	completedAt := rt.Now()
 	switch failureContext.Kind {
-	case command.FailureRequestHealth:
-		req := failureContext.Request
-		healthReq := healthpkg.NewHealthRequest(req)
-		_ = healthpkg.WriteHealthReport(os.Stdout, healthpkg.NewFailureHealthReport(&healthReq, healthReq.Command, operator.Message(err), completedAt))
 	case command.FailureRequestNotify:
 		req := failureContext.Request
 		commandName := req.NotifyCommand

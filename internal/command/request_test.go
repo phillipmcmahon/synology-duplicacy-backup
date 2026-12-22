@@ -1,6 +1,7 @@
 package command
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -170,6 +171,47 @@ func TestParseRequest_RestoreHelpFullHandled(t *testing.T) {
 	}
 	if !result.Handled || result.Output == "" || result.Request != nil {
 		t.Fatalf("unexpected parse result: %+v", result)
+	}
+}
+
+func TestRestorePathHelp(t *testing.T) {
+	meta := workflow.MetadataForLogDir("duplicacy-backup", "1.0.0", "now", t.TempDir())
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"short", []string{"--help"}},
+		{"full", []string{"--help-full"}},
+		{"restore", []string{"restore", "--help"}},
+		{"restore-full", []string{"restore", "--help-full"}},
+		{"run", []string{"restore", "run", "--help"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := ParseRequest(tc.args, meta, workflow.DefaultEnv())
+			if err != nil || result == nil || !result.Handled || result.Request != nil {
+				t.Fatalf("ParseRequest(%q) = %+v, %v", tc.args, result, err)
+			}
+			want := []string{"snapshot-relative path or glob", "--path 'docs/*'"}
+			if tc.name != "short" {
+				want = append(want, "Omit --path for a full revision", "Quote",
+					"* matches zero or more characters", "? matches one character", "Both can match /",
+					"filter directives and @file", "literal text", "unmatched selection fails",
+					"without checking for matches")
+			}
+			if tc.args[len(tc.args)-1] == "--help-full" {
+				want = append(want, "wrapper commands for full and selective restores",
+					"duplicacy -no-script cat", "duplicacy -no-script restore",
+					"-ignore-owner", "-hash", "0700", "0600", "DSM ACLs")
+			}
+			for _, token := range want {
+				if !strings.Contains(result.Output, token) {
+					t.Errorf("help missing %q", token)
+				}
+			}
+			if strings.Contains(result.Output, "Duplicacy pattern") {
+				t.Error("help promises native Duplicacy filter syntax for --path")
+			}
+		})
 	}
 }
 
@@ -879,5 +921,61 @@ func TestVersionText(t *testing.T) {
 	text := VersionText(workflow.MetadataForLogDir("duplicacy-backup", "2.1.3", "now", t.TempDir()))
 	if !strings.Contains(text, "duplicacy-backup 2.1.3 (built now)") {
 		t.Fatalf("VersionText() = %q", text)
+	}
+}
+
+func TestRequiredValueDoesNotConsumeAnotherOption(t *testing.T) {
+	meta := workflow.MetadataForLogDir("duplicacy-backup", "dev", "now", t.TempDir())
+	for _, args := range [][]string{
+		{"notify", "test", "--storage", "onsite", "--message", "--dry-run", "homes"},
+		{"notify", "test", "--storage", "onsite", "--summary", "--json-summary", "homes"},
+		{"update", "--version", "--check-only"},
+		{"restore", "run", "--storage", "onsite", "--revision", "1", "--path", " ", "--yes", "homes"},
+		{"update", "--keep", ""},
+	} {
+		if _, err := ParseRequest(args, meta, workflow.DefaultEnv()); err == nil || !strings.Contains(err.Error(), "requires a value") {
+			t.Errorf("args %q got error %v", args, err)
+		}
+	}
+	got, err := parseNotifyFlags([]string{"--message", "--custom message", "--dry-run", "homes"})
+	if err != nil || got.NotifyMessage != "--custom message" || !got.DryRun {
+		t.Fatalf("hyphenated value: %+v, %v", got, err)
+	}
+}
+
+func TestNonNegativeIntBoundaries(t *testing.T) {
+	max := int(^uint(0) >> 1)
+	for _, value := range []string{"", " ", "-1", "+1", "2.5", strconv.FormatUint(uint64(max)+1, 10), "18446744073709551617"} {
+		if _, err := parseNonNegativeInt(value, "--keep"); err == nil {
+			t.Errorf("accepted %q", value)
+		}
+	}
+	for _, n := range []int{0, 1, max} {
+		if got, err := parseNonNegativeInt(strconv.Itoa(n), "--keep"); err != nil || got != n {
+			t.Errorf("got %d %v, want %d", got, err, n)
+		}
+	}
+}
+
+func TestChunksOnlyForHealthVerify(t *testing.T) {
+	meta := workflow.MetadataForLogDir("duplicacy-backup", "dev", "now", t.TempDir())
+	rt := workflow.DefaultEnv()
+	for _, action := range []string{"status", "doctor", "verify"} {
+		args := []string{"health", action, "--storage", "onsite", "--chunks", "--json-summary", "homes"}
+		got, err := ParseRequest(args, meta, rt)
+		if action != "verify" {
+			if err == nil || !strings.Contains(err.Error(), "--chunks") {
+				t.Errorf("%s accepted --chunks: %v", action, err)
+			}
+			continue
+		}
+		if err != nil || !got.Request.HealthChunks || !got.Request.JSONSummary || !ParseFailureContext(args).Request.HealthChunks {
+			t.Fatalf("verify --chunks: %+v %v", got, err)
+		}
+	}
+	for _, text := range []string{UsageText(meta, rt), FullUsageText(meta, rt)} {
+		if !strings.Contains(text, "--chunks") {
+			t.Error("missing --chunks help")
+		}
 	}
 }

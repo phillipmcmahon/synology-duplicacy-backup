@@ -12,6 +12,72 @@ coverage floor and package-level baseline.
 
 ## [Unreleased]
 
+## [v11.0.7] - 2026-12-22
+
+### Fixed
+
+- A native integrity failure now makes verification unhealthy even when
+  all revision references pass. Skipped data and failed chunk deletions
+  cause a non-zero result with counts in reports and notifications.
+- Reject empty selections and mismatched restore workspaces. Keep literal
+  names separate from globs. Preserve owner access after a partial restore
+  and distinguish unavailable snapshots from invalid manifests.
+- Use the native prune preview and check the snapshot ID and revision
+  together. Validate retention before execution. Persist ordinary fossil
+  collection records independently of temporary credentials.
+- Serialise competing jobs and state updates. Wait for stopped child
+  processes before cleanup. Delete only resources created by this run.
+- Validate backend keys and the actual source volume. Reject missing values
+  and integer overflow. Treat delivery redirects as failures. Keep log
+  retention separate for each label and storage.
+- Check the rollback target and preserve the active binary during staging.
+  Check coverage failures, annotated tags, notes, release assets, closure
+  evidence and the NAS copy before declaring a release complete.
+- Prevent a Synology directory recorded with mode `000` from locking
+  the operator out of nested restores. Full, scoped and multi-path drills
+  keep empty directories, symbolic links and selected directory times.
+- Check restored file access and size before reporting success. Check
+  content hashes when reusing files with identical timestamps and sizes.
+  Refuse redirected workspaces and unsafe links before changing modes.
+
+### Changed
+
+- `health verify` checks references by default. Add `--chunks` to read
+  chunk contents with a fresh cache. The report separates verification
+  depth, attempt time and successful checks. Metadata probes no longer
+  enumerate every file in retained history.
+- The restore picker shows empty folders and links. Indexed selections
+  avoid repeatedly matching each literal path against the whole listing.
+- Stage the new NAS release privately. Check its bytes before and after
+  promotion, then archive earlier copies. Retain a local receipt for retries.
+- Confirmed drills read the revision manifest once per job and apply
+  operator-only permissions. Use relative paths or quoted globs with
+  `--path`. The wrapper treats filter directives as path text.
+- Restore plans recommend wrapper commands so the permission checks run.
+  The copy-back preview compares file contents, lists changes and explains
+  how to handle skipped symbolic links and restrictive permissions.
+- A confirmed retry checks the workspace before restricting its job directory
+  and `.duplicacy` to `0700` and the preferences file to `0600`.
+  Dry runs leave existing permissions untouched.
+- CLI help and operator guides cover glob selection, unmatched selections
+  and disabled Duplicacy hooks for manifest and restore commands.
+- Align the release image with the Go 1.26 CI jobs. A new test detects
+  toolchain drift. Release preparation records the measured Go version.
+
+### Validation
+
+- Linux Go 1.26 with race detection, vet, Staticcheck and coverage checks.
+- Duplicacy 3.3.1 with disposable restore, integrity and prune exercises.
+- A Synology DSM operator restored four selections into one private
+  workspace on a remote repository, including a nested directory that
+  previously denied access. The drill did not replay DSM ACLs.
+
+### Coverage snapshot
+
+- Overall coverage was `88.9%`, up from `87.7%` for v11.0.6.
+- `internal/workflow` reached `87.7%`, `internal/restore` reached `87.4%`
+  and `internal/health` reached `87.8%`.
+
 ## [v11.0.6] - 2026-05-08
 
 ### Changed

@@ -133,7 +133,7 @@ func (p *Plan) ApplyConfig(cfg *config.Config, rt Env) {
 	}
 	p.ApplyConfigIdentity(cfg)
 	p.Paths.SnapshotSource = cfg.SourcePath
-	p.Paths.SnapshotTarget = filepath.Join(rootVolumeForSource(cfg.SourcePath), fmt.Sprintf("%s-%s-%s-%d", p.Config.BackupLabel, p.TargetName(), p.Paths.RunTimestamp, rt.Getpid()))
+	p.Paths.SnapshotTarget = filepath.Join(RootVolumeForSource(cfg.SourcePath), fmt.Sprintf("%s-%s-%s-%d", p.Config.BackupLabel, p.TargetName(), p.Paths.RunTimestamp, rt.Getpid()))
 	p.Paths.RepositoryPath = cfg.SourcePath
 	if p.Request.DoBackup {
 		p.Paths.RepositoryPath = p.Paths.SnapshotTarget
@@ -172,7 +172,8 @@ func modeDisplay(targetName string) string {
 	return "not supplied"
 }
 
-func rootVolumeForSource(sourcePath string) string {
+// RootVolumeForSource returns the DSM volume that will contain the snapshot.
+func RootVolumeForSource(sourcePath string) string {
 	clean := filepath.Clean(sourcePath)
 	if clean == "." || clean == "/" {
 		return clean

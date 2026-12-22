@@ -24,6 +24,9 @@ func parseHealthRequest(args []string, meta workflow.Metadata, rt workflow.Env) 
 	if err != nil {
 		return nil, err
 	}
+	if req.HealthChunks && action != "verify" {
+		return nil, workflowcore.NewUsageRequestError("--chunks is only supported for health verify")
+	}
 	req.Command = "health"
 	req.HealthCommand = action
 	if err := validateTargetAndLabel(req); err != nil {
@@ -41,5 +44,11 @@ func parseHealthFlags(args []string) (*workflowcore.Request, error) {
 		jsonSummary: true,
 		configDir:   true,
 		secretsDir:  true,
-	}, nil)
+	}, func(args []string, index *int, req *workflowcore.Request) (bool, error) {
+		if args[*index] != "--chunks" {
+			return false, nil
+		}
+		req.HealthChunks = true
+		return true, nil
+	})
 }

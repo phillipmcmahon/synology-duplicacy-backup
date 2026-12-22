@@ -41,13 +41,15 @@ Common options:
     --version, -v          Show version
 
 Command-specific options:
+    --chunks               Health verify: download and check chunk contents
     --force                Prune: override thresholds; update: reinstall selected release
     --workspace <path>     Use this exact restore drill workspace path
     --workspace-root <path> Restore run/select: derive under existing root
     --workspace-template <template>
                            Restore run/select: name derived workspace child
     --revision <id>        Restore run: select backup revision
-    --path <path>          Restore run: restore one snapshot-relative path or pattern
+    --path <path>          Restore run takes one quoted snapshot-relative path or glob
+                           Use --path 'docs/*' for a subtree. See restore --help.
     --path-prefix <path>   Restore select: start browsing under a snapshot-relative prefix
     --limit <count>        Restore list-revisions: bound listed results
     --provider <name>      Select notification provider for notify test
@@ -124,7 +126,7 @@ COMMAND OVERVIEW:
                               Use sudo for local filesystem repositories
       health doctor         Read-only environment and storage diagnostics
                               Use sudo for local filesystem repositories
-      health verify         Read-only integrity check across revisions found for the current label
+      health verify         Check chunk references in the listed revisions
                               Use sudo for local filesystem repositories
 
     Notifications           Send explicit synthetic notification checks
@@ -136,7 +138,7 @@ COMMAND OVERVIEW:
       restore plan          Print a read-only Duplicacy restore-drill plan without executing a restore
       restore list-revisions
                             List visible backup revisions without executing a restore
-      restore run           Prepare or reuse a drill workspace, then restore a revision, file, or pattern only there
+      restore run           Prepare or reuse a drill workspace, then restore a revision, file or glob only there
 
     Managed install         Manage the installed application binary
       update                Check GitHub for a newer published release and install it through the packaged installer
@@ -162,13 +164,15 @@ COMMON OPTIONS:
     --version, -v            Show version and build information
 
 COMMAND-SPECIFIC OPTIONS:
+    --chunks                 Health verify: download and check chunk contents
+                              This can read the entire repository and incur transfer costs.
     --force                  Prune: override thresholds; update: reinstall selected release
     --workspace <path>       Use this exact restore drill workspace path
     --workspace-root <path>  Restore run/select: derive under existing root
     --workspace-template <template>
                               Restore run/select: name derived workspace child
     --revision <id>          Restore run: select backup revision
-    --path <path>            Restore run: restore one snapshot-relative path or pattern
+    --path <path>            Restore run takes one quoted snapshot-relative path or glob
     --path-prefix <path>     Restore select: start browsing under a snapshot-relative prefix
     --limit <count>          Restore list-revisions: bound listed results
     --provider <name>        Select notification provider for notify test
@@ -313,8 +317,9 @@ EXIT CODES:
                              Restore selection cancellation before execution exits 0.
 
 RESTORE PLANNING AND DISCOVERY:
-    restore plan is read-only. It resolves label and storage context, shows the
-    safe drill workspace pattern, and prints Duplicacy commands to run manually.
+    restore plan is read-only. It resolves the label, storage and drill
+    workspace and prints wrapper commands for full and selective restores
+    using restore run.
     It does not create directories, write preferences, run duplicacy restore, or
     copy data back to the live source path.
 
@@ -336,12 +341,16 @@ RESTORE EXECUTION:
     {run_timestamp}. Use --workspace only when you need an exact workspace path.
     source_path is only live-source and copy-back context; restore-only DR
     access does not require it.
-    It never restores over the live source path and never copies data back. Use
-    --path for selective file restores or directory patterns, --dry-run to
-    print the planned command, and --yes for unattended execution. Restore
-    progress/status is printed to stderr during execution while the final
-    restore report remains on stdout with compact Duplicacy totals on success
-    and Duplicacy diagnostic lines on failure, when emitted.
+    It never restores over the live source path and never copies data back.
+    Use --dry-run to preview the command and --yes for unattended execution.
+    Progress goes to stderr. The final report on stdout includes Duplicacy
+    totals on success and available diagnostics on failure.
+
+CHOOSING FILES WITH --path:
+{{restore_paths}}
+
+DRILL PERMISSIONS:
+{{restore_permissions}}
 
 RESTORE SELECTION:
     restore select is the primary operator restore path. It first presents
@@ -349,7 +358,7 @@ RESTORE SELECTION:
     tree-based selective restore. For restore actions, it shows the exact
     restore run commands, asks for confirmation, and then delegates to
     restore run. The tree picker lets operators move through the snapshot tree,
-    select one file, or select a directory subtree as a Duplicacy pattern.
+    select one file, or select a directory subtree as a glob.
     Press g to continue with the current selection and generate the restore
     commands, or q to cancel selection or quit inspection. Use --path-prefix
     to start from a useful subtree in large backups.
@@ -370,6 +379,7 @@ EXAMPLES:
     sudo {{script}} health status --storage onsite-usb homes
     sudo {{script}} health doctor --json-summary --storage onsite-usb homes
     {{script}} health verify --storage offsite-storj homes
+    sudo {{script}} health verify --chunks --storage onsite-usb homes
     sudo {{script}} prune --storage onsite-usb homes
     sudo {{script}} prune --storage onsite-usb --force homes
     sudo {{script}} cleanup-storage --storage onsite-usb homes
@@ -393,6 +403,8 @@ EXAMPLES:
     {{script}} update --check-only
     {{script}} update --yes
 `,
+		"{{restore_paths}}", restorePathHelp,
+		"{{restore_permissions}}", restorePermissionsHelp,
 		"{{default_secrets_dir}}", defaultSecretsDirDisplay(rt),
 		"{{default_keep}}", fmt.Sprint(updatepkg.DefaultKeep),
 		"{{safe_prune_max_delete_percent}}", fmt.Sprint(config.DefaultSafePruneMaxDeletePercent),

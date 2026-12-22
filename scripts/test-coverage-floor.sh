@@ -129,3 +129,28 @@ for expected in \
 done
 
 echo "coverage floor script tests passed"
+
+mkdir -p "$TMP_DIR/bin"
+cat > "$TMP_DIR/bin/go" <<'EOF'
+#!/bin/sh
+if [ "$1" = "test" ]; then
+    echo 'ok example.com/test 0.01s coverage: 100.0% of statements'
+    exit "$FIXTURE_STATUS"
+fi
+echo "$FIXTURE_TOTAL"
+EOF
+chmod +x "$TMP_DIR/bin/go"
+for run in failed missing invalid; do
+    FIXTURE_STATUS=0
+    FIXTURE_TOTAL='total: (statements) 100.0%'
+    case "$run" in
+        failed) FIXTURE_STATUS=1 ;;
+        missing) FIXTURE_TOTAL= ;;
+        invalid) FIXTURE_TOTAL='total: (statements) invalid' ;;
+    esac
+    export FIXTURE_STATUS FIXTURE_TOTAL
+    if PATH="$TMP_DIR/bin:$PATH" PACKAGE_COVERAGE_FLOORS='' sh "$SCRIPT" >"$TMP_DIR/live" 2>&1; then
+        echo "Coverage accepted $run" >&2
+        exit 1
+    fi
+done

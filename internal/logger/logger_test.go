@@ -880,3 +880,39 @@ func TestWriter_AlwaysReturnsFullLength(t *testing.T) {
 		t.Errorf("Write() returned %d, want %d", n, len(input))
 	}
 }
+
+func TestRetentionOnlyDeletesMatchingRuntimeLogs(t *testing.T) {
+	dir := t.TempDir()
+	short := RuntimeName("backup", "homes", "onsite")
+	long := RuntimeName("backup", "homes", "onsite-usb")
+	other := RuntimeName("backup", "plex", "onsite")
+	for _, name := range []string{short, long, other, "backup"} {
+		log, err := New(dir, name, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		log.Close()
+		path := filepath.Join(dir, name+"-20260101.log")
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		old := time.Now().AddDate(0, 0, -10)
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, days := range map[string]int{short: 2, long: 30} {
+		log, err := New(dir, name, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		log.CleanupOldLogs(days, false)
+		log.Close()
+	}
+	for _, name := range []string{short, long, other, "backup"} {
+		_, err := os.Stat(filepath.Join(dir, name+"-20260101.log"))
+		if os.IsNotExist(err) != (name == short) {
+			t.Fatalf("unexpected retention for %s: %v", name, err)
+		}
+	}
+}

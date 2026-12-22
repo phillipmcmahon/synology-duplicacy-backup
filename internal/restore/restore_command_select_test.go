@@ -68,7 +68,7 @@ func TestHandleRestoreCommand_SelectInspectsRevisionWithoutWorkspace(t *testing.
 
 	mock := execpkg.NewMockRunner(
 		execpkg.MockResult{Stdout: "Snapshot data revision 2403 created at 2026-04-20 02:30\n"},
-		execpkg.MockResult{Stdout: "docs/readme.md\ndocs/manual.pdf\n"},
+		pickerManifestResult(t, "docs/readme.md", "docs/manual.pdf"),
 	)
 	oldRunner := newRestoreCommandRunner
 	newRestoreCommandRunner = func() execpkg.Runner { return mock }
@@ -106,8 +106,8 @@ func TestHandleRestoreCommand_SelectInspectsRevisionWithoutWorkspace(t *testing.
 		}
 	}
 	if len(mock.Invocations) != 2 ||
-		strings.Join(mock.Invocations[0].Args, " ") != "list" ||
-		strings.Join(mock.Invocations[1].Args, " ") != "list -files -r 2403" {
+		strings.Join(mock.Invocations[0].Args, " ") != "-no-script list" ||
+		strings.Join(mock.Invocations[1].Args, " ") != "-no-script cat -r 2403" {
 		t.Fatalf("invocations = %#v", mock.Invocations)
 	}
 }
@@ -153,7 +153,7 @@ func TestHandleRestoreCommand_SelectGeneratesFullRestoreCommand(t *testing.T) {
 	if strings.Contains(out, "--path") {
 		t.Fatalf("full restore command should not include --path:\n%s", out)
 	}
-	if len(mock.Invocations) != 1 || strings.Join(mock.Invocations[0].Args, " ") != "list" {
+	if len(mock.Invocations) != 1 || strings.Join(mock.Invocations[0].Args, " ") != "-no-script list" {
 		t.Fatalf("invocations = %#v", mock.Invocations)
 	}
 }
@@ -198,18 +198,15 @@ func TestHandleRestoreCommand_SelectGeneratesSelectiveRestoreCommand(t *testing.
 	sourcePath := filepath.Join(t.TempDir(), "source", "homes")
 	storage := filepath.Join(t.TempDir(), "backups", "homes")
 	workspace := filepath.Join(t.TempDir(), "restore-workspace")
-	if err := os.MkdirAll(filepath.Join(workspace, ".duplicacy"), 0770); err != nil {
-		t.Fatalf("MkdirAll() error = %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(workspace, ".duplicacy", "preferences"), []byte("[]\n"), 0660); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
+	if err := writeRestoreWorkspacePreferences(workspace, storage, nil); err != nil {
+		t.Fatalf("writeRestoreWorkspacePreferences() error = %v", err)
 	}
 	meta := MetadataForLogDir("duplicacy-backup", "1.0.0", "now", t.TempDir())
 	writeTargetTestConfig(t, configDir, "homes", "onsite-usb", buildTargetConfig("homes", "onsite-usb", locationLocal, sourcePath, storage, 4, "-keep 0:365"))
 
 	mock := execpkg.NewMockRunner(
 		execpkg.MockResult{Stdout: "Snapshot data revision 2403 created at 2026-04-20 02:30\nSnapshot data revision 2402 created at 2026-04-19 02:30\n"},
-		execpkg.MockResult{Stdout: "docs/readme.md\ndocs/manual.pdf\nmusic/song.flac\n"},
+		pickerManifestResult(t, "docs/readme.md", "docs/manual.pdf", "music/song.flac"),
 	)
 	oldRunner := newRestoreCommandRunner
 	newRestoreCommandRunner = func() execpkg.Runner { return mock }
@@ -242,8 +239,8 @@ func TestHandleRestoreCommand_SelectGeneratesSelectiveRestoreCommand(t *testing.
 		t.Fatalf("select output should not print a prepare command:\n%s", out)
 	}
 	if len(mock.Invocations) != 2 ||
-		strings.Join(mock.Invocations[0].Args, " ") != "list" ||
-		strings.Join(mock.Invocations[1].Args, " ") != "list -files -r 2403" {
+		strings.Join(mock.Invocations[0].Args, " ") != "-no-script list" ||
+		strings.Join(mock.Invocations[1].Args, " ") != "-no-script cat -r 2403" {
 		t.Fatalf("invocations = %#v", mock.Invocations)
 	}
 }
@@ -276,10 +273,8 @@ func TestHandleRestoreCommand_SelectReportsListFilesDiagnostics(t *testing.T) {
 	}
 	message := err.Error()
 	for _, want := range []string{
-		"failed to list files for revision 2403",
-		"Duplicacy command: duplicacy list -files -r 2403",
-		"Duplicacy diagnostics:",
-		"Failed to load snapshot: permission denied",
+		"load revision 2403 for the picker",
+		"storage access denied",
 	} {
 		if !strings.Contains(message, want) {
 			t.Fatalf("error missing %q:\n%s", want, message)
@@ -289,8 +284,8 @@ func TestHandleRestoreCommand_SelectReportsListFilesDiagnostics(t *testing.T) {
 		t.Fatalf("error should prefer diagnostic lines over routine Duplicacy output:\n%s", message)
 	}
 	if len(mock.Invocations) != 2 ||
-		strings.Join(mock.Invocations[0].Args, " ") != "list" ||
-		strings.Join(mock.Invocations[1].Args, " ") != "list -files -r 2403" {
+		strings.Join(mock.Invocations[0].Args, " ") != "-no-script list" ||
+		strings.Join(mock.Invocations[1].Args, " ") != "-no-script cat -r 2403" {
 		t.Fatalf("invocations = %#v", mock.Invocations)
 	}
 }
@@ -302,18 +297,15 @@ func TestHandleRestoreCommand_SelectBuildsMultipleRestoreCommands(t *testing.T) 
 	sourcePath := filepath.Join(t.TempDir(), "source", "homes")
 	storage := filepath.Join(t.TempDir(), "backups", "homes")
 	workspace := filepath.Join(t.TempDir(), "restore-workspace")
-	if err := os.MkdirAll(filepath.Join(workspace, ".duplicacy"), 0770); err != nil {
-		t.Fatalf("MkdirAll() error = %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(workspace, ".duplicacy", "preferences"), []byte("[]\n"), 0660); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
+	if err := writeRestoreWorkspacePreferences(workspace, storage, nil); err != nil {
+		t.Fatalf("writeRestoreWorkspacePreferences() error = %v", err)
 	}
 	meta := MetadataForLogDir("duplicacy-backup", "1.0.0", "now", t.TempDir())
 	writeTargetTestConfig(t, configDir, "homes", "onsite-usb", buildTargetConfig("homes", "onsite-usb", locationLocal, sourcePath, storage, 4, "-keep 0:365"))
 
 	mock := execpkg.NewMockRunner(
 		execpkg.MockResult{Stdout: "Snapshot data revision 2403 created at 2026-04-20 02:30\n"},
-		execpkg.MockResult{Stdout: "docs/readme.md\nmusic/song.flac\nphotos/family.jpg\n"},
+		pickerManifestResult(t, "docs/readme.md", "music/song.flac", "photos/family.jpg"),
 	)
 	oldRunner := newRestoreCommandRunner
 	newRestoreCommandRunner = func() execpkg.Runner { return mock }
@@ -346,24 +338,22 @@ func TestHandleRestoreCommand_SelectParsesDuplicacyFileListRows(t *testing.T) {
 	sourcePath := filepath.Join(t.TempDir(), "source", "homes")
 	storage := filepath.Join(t.TempDir(), "backups", "homes")
 	workspace := filepath.Join(t.TempDir(), "restore-workspace")
-	if err := os.MkdirAll(filepath.Join(workspace, ".duplicacy"), 0770); err != nil {
-		t.Fatalf("MkdirAll() error = %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(workspace, ".duplicacy", "preferences"), []byte("[]\n"), 0660); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
+	if err := writeRestoreWorkspacePreferences(workspace, storage, nil); err != nil {
+		t.Fatalf("writeRestoreWorkspacePreferences() error = %v", err)
 	}
 	meta := MetadataForLogDir("duplicacy-backup", "1.0.0", "now", t.TempDir())
 	writeTargetTestConfig(t, configDir, "homes", "onsite-usb", buildTargetConfig("homes", "onsite-usb", locationLocal, sourcePath, storage, 4, "-keep 0:365"))
 
-	mock := execpkg.NewMockRunner(
+	mock := newRestoreJobRunner(
 		execpkg.MockResult{Stdout: "Snapshot data revision 2403 created at 2026-04-20 02:30\n"},
-		execpkg.MockResult{Stdout: "5585354 2026-04-20 19:29:38 45fcaf55f07a698bd608e892802bd3f7275a8688374de79acbc5ebb078ebdc06 phillipmcmahon/code/duplicacy-backup/archive/v5.0.0/duplicacy-backup_5.0.0_linux_armv7.tar.gz\n"},
+		pickerManifestResult(t, "phillipmcmahon/code/duplicacy-backup/archive/v5.0.0/duplicacy-backup_5.0.0_linux_armv7.tar.gz"),
+		restoreManifestResult(t),
 		execpkg.MockResult{Stdout: "Restored phillipmcmahon/code/duplicacy-backup/archive/v5.0.0/duplicacy-backup_5.0.0_linux_armv7.tar.gz\n"},
 	)
 	oldRunner := newRestoreCommandRunner
 	newRestoreCommandRunner = func() execpkg.Runner { return mock }
 	defer func() { newRestoreCommandRunner = oldRunner }()
-	restorePath := "phillipmcmahon/code/duplicacy-backup/archive/v5.0.0/duplicacy-backup_5.0.0_linux_armv7.tar.gz"
+	restorePath := restoreArchivePath
 	stubRestoreSelectPicker(t, func(paths []string, opts restorepicker.AppOptions) ([]string, error) {
 		if len(paths) != 1 || paths[0] != restorePath {
 			t.Fatalf("paths = %#v, want [%q]", paths, restorePath)
@@ -394,13 +384,7 @@ func TestHandleRestoreCommand_SelectParsesDuplicacyFileListRows(t *testing.T) {
 	if strings.Contains(out, "5585354 2026-04-20 19:29:38") {
 		t.Fatalf("output should not include Duplicacy metadata columns as the restore path:\n%s", out)
 	}
-	if len(mock.Invocations) != 3 ||
-		strings.Join(mock.Invocations[0].Args, " ") != "list" ||
-		strings.Join(mock.Invocations[1].Args, " ") != "list -files -r 2403" ||
-		strings.Join(mock.Invocations[2].Args, " ") != "restore -r 2403 -stats -ignore-owner -- "+restorePath ||
-		mock.Invocations[2].Dir != workspace {
-		t.Fatalf("invocations = %#v", mock.Invocations)
-	}
+	assertRestoreJob(t, mock, workspace, []string{"-no-script list", "-no-script cat -r 2403"}, `phillipmcmahon/code/duplicacy-backup/archive/v5\.0\.0/duplicacy-backup_5\.0\.0_linux_armv7\.tar\.gz`)
 }
 
 func TestHandleRestoreCommand_SelectAutoPreparesWorkspaceBeforeExecution(t *testing.T) {
@@ -413,8 +397,9 @@ func TestHandleRestoreCommand_SelectAutoPreparesWorkspaceBeforeExecution(t *test
 	meta := MetadataForLogDir("duplicacy-backup", "1.0.0", "now", t.TempDir())
 	writeTargetTestConfig(t, configDir, "homes", "onsite-usb", buildTargetConfig("homes", "onsite-usb", locationLocal, sourcePath, storage, 4, "-keep 0:365"))
 
-	mock := execpkg.NewMockRunner(
+	mock := newRestoreJobRunner(
 		execpkg.MockResult{Stdout: "Snapshot data revision 2403 created at 2026-04-20 02:30\n"},
+		restoreManifestResult(t),
 		execpkg.MockResult{Stdout: "Restored full revision\n"},
 	)
 	oldRunner := newRestoreCommandRunner
@@ -435,11 +420,10 @@ func TestHandleRestoreCommand_SelectAutoPreparesWorkspaceBeforeExecution(t *test
 			t.Fatalf("output missing %q:\n%s", token, out)
 		}
 	}
-	if len(mock.Invocations) != 2 ||
-		strings.Join(mock.Invocations[0].Args, " ") != "list" ||
-		strings.Join(mock.Invocations[1].Args, " ") != "restore -r 2403 -stats -ignore-owner" ||
-		mock.Invocations[1].Dir != workspace {
-		t.Fatalf("invocations = %#v", mock.Invocations)
+	assertRestoreJob(t, mock, workspace, []string{"-no-script list"}, "")
+	info, err := os.Stat(filepath.Join(workspace, "docs", "empty"))
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+		t.Fatalf("empty directory should be preserved with operator access, got %v, %v", info, err)
 	}
 }
 
@@ -450,11 +434,8 @@ func TestHandleRestoreCommand_SelectStopsAfterPreviewWhenExecutionNotConfirmed(t
 	sourcePath := filepath.Join(t.TempDir(), "source", "homes")
 	storage := filepath.Join(t.TempDir(), "backups", "homes")
 	workspace := filepath.Join(t.TempDir(), "restore-workspace")
-	if err := os.MkdirAll(filepath.Join(workspace, ".duplicacy"), 0770); err != nil {
-		t.Fatalf("MkdirAll() error = %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(workspace, ".duplicacy", "preferences"), []byte("[]\n"), 0660); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
+	if err := writeRestoreWorkspacePreferences(workspace, storage, nil); err != nil {
+		t.Fatalf("writeRestoreWorkspacePreferences() error = %v", err)
 	}
 	meta := MetadataForLogDir("duplicacy-backup", "1.0.0", "now", t.TempDir())
 	writeTargetTestConfig(t, configDir, "homes", "onsite-usb", buildTargetConfig("homes", "onsite-usb", locationLocal, sourcePath, storage, 4, "-keep 0:365"))
@@ -475,7 +456,7 @@ func TestHandleRestoreCommand_SelectStopsAfterPreviewWhenExecutionNotConfirmed(t
 	if strings.Contains(out, "Restore run for homes/onsite-usb revision 2403") {
 		t.Fatalf("restore should not have executed after declining confirmation:\n%s", out)
 	}
-	if len(mock.Invocations) != 1 || strings.Join(mock.Invocations[0].Args, " ") != "list" {
+	if len(mock.Invocations) != 1 || strings.Join(mock.Invocations[0].Args, " ") != "-no-script list" {
 		t.Fatalf("invocations = %#v", mock.Invocations)
 	}
 }
@@ -487,18 +468,16 @@ func TestHandleRestoreCommand_SelectExecuteDelegatesToRestoreRun(t *testing.T) {
 	sourcePath := filepath.Join(t.TempDir(), "source", "homes")
 	storage := filepath.Join(t.TempDir(), "backups", "homes")
 	workspace := filepath.Join(t.TempDir(), "restore-workspace")
-	if err := os.MkdirAll(filepath.Join(workspace, ".duplicacy"), 0770); err != nil {
-		t.Fatalf("MkdirAll() error = %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(workspace, ".duplicacy", "preferences"), []byte("[]\n"), 0660); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
+	if err := writeRestoreWorkspacePreferences(workspace, storage, nil); err != nil {
+		t.Fatalf("writeRestoreWorkspacePreferences() error = %v", err)
 	}
 	meta := MetadataForLogDir("duplicacy-backup", "1.0.0", "now", t.TempDir())
 	writeTargetTestConfig(t, configDir, "homes", "onsite-usb", buildTargetConfig("homes", "onsite-usb", locationLocal, sourcePath, storage, 4, "-keep 0:365"))
 
-	mock := execpkg.NewMockRunner(
+	mock := newRestoreJobRunner(
 		execpkg.MockResult{Stdout: "Snapshot data revision 2403 created at 2026-04-20 02:30\n"},
-		execpkg.MockResult{Stdout: "docs/readme.md\ndocs/manual.pdf\n"},
+		pickerManifestResult(t, "docs/readme.md", "docs/manual.pdf"),
+		restoreManifestResult(t),
 		execpkg.MockResult{Stdout: "Restored docs/manual.pdf\n"},
 	)
 	oldRunner := newRestoreCommandRunner
@@ -533,12 +512,9 @@ func TestHandleRestoreCommand_SelectExecuteDelegatesToRestoreRun(t *testing.T) {
 			t.Fatalf("confirmed restore select output should not repeat preview token %q:\n%s", token, out)
 		}
 	}
-	if len(mock.Invocations) != 3 ||
-		strings.Join(mock.Invocations[0].Args, " ") != "list" ||
-		strings.Join(mock.Invocations[1].Args, " ") != "list -files -r 2403" ||
-		strings.Join(mock.Invocations[2].Args, " ") != "restore -r 2403 -stats -ignore-owner -- docs/manual.pdf" ||
-		mock.Invocations[2].Dir != workspace {
-		t.Fatalf("invocations = %#v", mock.Invocations)
+	assertRestoreJob(t, mock, workspace, []string{"-no-script list", "-no-script cat -r 2403"}, `docs/manual\.pdf`)
+	if _, err := os.Stat(filepath.Join(workspace, "docs", "readme.md")); !os.IsNotExist(err) {
+		t.Fatalf("unselected file should be absent, got %v", err)
 	}
 }
 
@@ -549,18 +525,16 @@ func TestHandleRestoreCommand_SelectExecuteMultiplePathsUsesBatchProgress(t *tes
 	sourcePath := filepath.Join(t.TempDir(), "source", "homes")
 	storage := filepath.Join(t.TempDir(), "backups", "homes")
 	workspace := filepath.Join(t.TempDir(), "restore-workspace")
-	if err := os.MkdirAll(filepath.Join(workspace, ".duplicacy"), 0770); err != nil {
-		t.Fatalf("MkdirAll() error = %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(workspace, ".duplicacy", "preferences"), []byte("[]\n"), 0660); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
+	if err := writeRestoreWorkspacePreferences(workspace, storage, nil); err != nil {
+		t.Fatalf("writeRestoreWorkspacePreferences() error = %v", err)
 	}
 	meta := MetadataForLogDir("duplicacy-backup", "1.0.0", "now", t.TempDir())
 	writeTargetTestConfig(t, configDir, "homes", "onsite-usb", buildTargetConfig("homes", "onsite-usb", locationLocal, sourcePath, storage, 4, "-keep 0:365"))
 
-	mock := execpkg.NewMockRunner(
+	mock := newRestoreJobRunner(
 		execpkg.MockResult{Stdout: "Snapshot data revision 2403 created at 2026-04-20 02:30\n"},
-		execpkg.MockResult{Stdout: "docs/readme.md\nmusic/song.flac\n"},
+		pickerManifestResult(t, "docs/readme.md", "music/song.flac"),
+		restoreManifestResult(t),
 		execpkg.MockResult{Stdout: "Restored docs\n"},
 		execpkg.MockResult{Stdout: "Restored music\n"},
 	)
@@ -596,6 +570,15 @@ func TestHandleRestoreCommand_SelectExecuteMultiplePathsUsesBatchProgress(t *tes
 			t.Fatalf("multi-selection progress should not include %q in %#v", token, progress.events)
 		}
 	}
+	assertRestoreJob(t, mock, workspace, []string{"-no-script list", "-no-script cat -r 2403"}, `docs/.*`, `music/.*`)
+	for _, path := range []string{"docs/readme.md", "docs/manual.pdf", "music/song.flac"} {
+		if data, err := os.ReadFile(filepath.Join(workspace, path)); err != nil || string(data) != "data" {
+			t.Fatalf("missing restored content for %q, got %q, %v", path, data, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(workspace, "phillipmcmahon")); !os.IsNotExist(err) {
+		t.Fatalf("unselected top-level directory should be absent, got %v", err)
+	}
 }
 
 func TestHandleRestoreCommand_SelectGeneratesDirectoryPattern(t *testing.T) {
@@ -609,7 +592,7 @@ func TestHandleRestoreCommand_SelectGeneratesDirectoryPattern(t *testing.T) {
 
 	mock := execpkg.NewMockRunner(
 		execpkg.MockResult{Stdout: "Snapshot data revision 2403 created at 2026-04-20 02:30\n"},
-		execpkg.MockResult{Stdout: "docs/readme.md\ndocs/reference/api.md\nmusic/song.flac\n"},
+		pickerManifestResult(t, "docs/readme.md", "docs/reference/api.md", "music/song.flac"),
 	)
 	oldRunner := newRestoreCommandRunner
 	newRestoreCommandRunner = func() execpkg.Runner { return mock }
@@ -646,7 +629,7 @@ func TestHandleRestoreCommand_SelectPassesPathPrefixToPicker(t *testing.T) {
 
 	mock := execpkg.NewMockRunner(
 		execpkg.MockResult{Stdout: "Snapshot data revision 2403 created at 2026-04-20 02:30\n"},
-		execpkg.MockResult{Stdout: "phillipmcmahon/code/app/main.go\nphillipmcmahon/code/app/internal/readme.md\nphillipmcmahon/music/song.flac\n"},
+		pickerManifestResult(t, "phillipmcmahon/code/app/main.go", "phillipmcmahon/code/app/internal/readme.md", "phillipmcmahon/music/song.flac"),
 	)
 	oldRunner := newRestoreCommandRunner
 	newRestoreCommandRunner = func() execpkg.Runner { return mock }
@@ -684,7 +667,7 @@ func TestHandleRestoreCommand_SelectCancellationFromPicker(t *testing.T) {
 
 	mock := execpkg.NewMockRunner(
 		execpkg.MockResult{Stdout: "Snapshot data revision 2403 created at 2026-04-20 02:30\n"},
-		execpkg.MockResult{Stdout: "docs/readme.md\nmusic/live/song.flac\nmusic/studio/song.flac\n"},
+		pickerManifestResult(t, "docs/readme.md", "music/live/song.flac", "music/studio/song.flac"),
 	)
 	oldRunner := newRestoreCommandRunner
 	newRestoreCommandRunner = func() execpkg.Runner { return mock }

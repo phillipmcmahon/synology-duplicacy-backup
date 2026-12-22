@@ -1,6 +1,8 @@
 package health
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/phillipmcmahon/synology-duplicacy-backup/internal/config"
@@ -19,16 +21,14 @@ func (h *HealthRunner) prepare(req *HealthRequest) (*config.Config, *Plan, *secr
 	planner := workflow.NewPlanner(h.meta, h.rt, h.log, h.runner)
 	plan := planner.DeriveConfigPlan(req.PlanRequest())
 
-	cfgPlan := planner.DeriveConfigPlan(req.PlanRequest())
-	cfg, err := planner.LoadConfig(cfgPlan)
+	cfg, err := planner.LoadConfig(plan)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 
 	plan.Config.StorageName = cfg.StorageName
 	plan.Config.Location = cfg.Location
-	plan.Paths.ConfigFile = cfgPlan.Paths.ConfigFile
-	plan.Paths.SecretsFile = cfgPlan.Paths.SecretsFile
+
 	plan.Paths.BackupTarget = cfg.Storage
 	plan.Paths.SnapshotSource = cfg.SourcePath
 	plan.Paths.RepositoryPath = cfg.SourcePath
@@ -41,7 +41,7 @@ func (h *HealthRunner) prepare(req *HealthRequest) (*config.Config, *Plan, *secr
 
 	var sec *secrets.Secrets
 	if duplicacy.NewStorageSpec(cfg.Storage).NeedsSecrets() {
-		sec, err = planner.LoadSecrets(cfgPlan)
+		sec, err = planner.LoadSecrets(plan)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -51,7 +51,18 @@ func (h *HealthRunner) prepare(req *HealthRequest) (*config.Config, *Plan, *secr
 }
 
 func (h *HealthRunner) prepareDuplicacySetup(plan *Plan, sec *secrets.Secrets) (*duplicacy.Setup, error) {
-	dup := duplicacy.NewSetup(plan.Paths.WorkRoot, plan.Paths.RepositoryPath, plan.Paths.BackupTarget, false, h.runner)
+	// Every check gets its own private cache, including deep verification.
+	root, err := os.MkdirTemp(filepath.Dir(plan.Paths.WorkRoot), "duplicacy-health-")
+	if err != nil {
+		return nil, err
+	}
+	ready := false
+	defer func() {
+		if !ready {
+			_ = os.RemoveAll(root)
+		}
+	}()
+	dup := duplicacy.NewSetup(root, plan.Paths.RepositoryPath, plan.Paths.BackupTarget, false, h.runner)
 	if err := dup.CreateDirs(); err != nil {
 		return nil, err
 	}
@@ -66,6 +77,7 @@ func (h *HealthRunner) prepareDuplicacySetup(plan *Plan, sec *secrets.Secrets) (
 	if err := dup.SetPermissions(); err != nil {
 		return nil, err
 	}
+	ready = true
 	return dup, nil
 }
 

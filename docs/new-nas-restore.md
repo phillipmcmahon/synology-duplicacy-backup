@@ -318,6 +318,7 @@ The plan should show:
 - the exact storage value
 - the secrets file, if the backend needs one
 - the safe drill workspace pattern
+- full and selective `duplicacy-backup restore run` commands
 
 ## 7. Inspect Before Restoring
 
@@ -344,19 +345,23 @@ duplicacy-backup restore select \
   homes
 ```
 
-When you are ready to restore, use the same guided flow or the explicit
-primitive:
+For a selective restore, replace `2403` and `phillipmcmahon/code/*` with
+the revision and subtree you inspected. Quote the glob to keep the shell
+from expanding it.
 
 ```bash
 duplicacy-backup restore run \
   --storage offsite-storj \
-  --revision <revision> \
-  --path "relative/path/or/pattern" \
-  --yes \
+  --revision 2403 \
+  --path 'phillipmcmahon/code/*' \
   homes
 ```
 
-Restored data goes into the drill workspace, not the live source path.
+For one file, use its snapshot-relative path. Omit `--path` only for a
+full revision. See the [CLI reference](cli.md#restore-commands) for glob
+matching. The wrapper restores into a private drill workspace. Check the
+contents and plan the destination permissions and DSM ACLs before copying
+anything back.
 
 ## New NAS Checklist
 

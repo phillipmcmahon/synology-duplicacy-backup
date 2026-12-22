@@ -122,6 +122,12 @@ type restoreSelectReport struct {
 func newRestorePlanReport(req *RestoreRequest, meta Metadata, plan *Plan, storage string, deps RestoreDeps) *restorePlanReport {
 	workspace := resolvedRestoreWorkspace(req, plan, deps)
 	secretsRequired := duplicacy.NewStorageSpec(storage).NeedsSecrets()
+	// The native data command alone skips the directory and permission work.
+	// Recommend the complete wrapper command for both types of drill.
+	planCommand := func(selection string) string {
+		cmd := buildRestoreRunCommand(meta.ScriptName, req, 0, selection, workspace, restoreStorageRequiresSudo(plan, storage))
+		return strings.Replace(cmd, "--revision 0", "--revision <revision>", 1)
+	}
 	report := &restorePlanReport{
 		Label:             req.Label,
 		Target:            req.Target(),
@@ -135,10 +141,10 @@ func newRestorePlanReport(req *RestoreRequest, meta Metadata, plan *Plan, storag
 		StateStatus:       "Not found",
 		SnapshotID:        duplicacy.DefaultSnapshotID,
 		Workspace:         workspace,
-		ListCommand:       "duplicacy list",
-		ListFilesCommand:  "duplicacy list -files -r <revision>",
-		FullRestore:       "duplicacy restore -r <revision> -stats -ignore-owner",
-		SelectiveRestore:  `duplicacy restore -r <revision> -stats -ignore-owner -- "relative/path/from/snapshot"`,
+		ListCommand:       "duplicacy -no-script list",
+		ListFilesCommand:  "duplicacy -no-script cat -r <revision>",
+		FullRestore:       planCommand(""),
+		SelectiveRestore:  planCommand("relative/path/from/snapshot"),
 		DocumentationPath: "docs/restore-drills.md",
 	}
 	if secretsRequired {
@@ -147,7 +153,7 @@ func newRestorePlanReport(req *RestoreRequest, meta Metadata, plan *Plan, storag
 	report.InitCommand = fmt.Sprintf("duplicacy init %s %s", shellQuote(report.SnapshotID), shellQuote(storage))
 	report.CopyBackPreview = "Unavailable until source_path is configured"
 	if strings.TrimSpace(plan.Paths.SnapshotSource) != "" {
-		report.CopyBackPreview = fmt.Sprintf("rsync -a --dry-run %s %s", shellQuote(filepath.Join(workspace, "relative/path")), shellQuote(filepath.Join(plan.Paths.SnapshotSource, "relative/path")))
+		report.CopyBackPreview = fmt.Sprintf("rsync -rt --dry-run --checksum --itemize-changes -- %s %s", shellQuote(filepath.Join(workspace, "relative/path")), shellQuote(filepath.Join(plan.Paths.SnapshotSource, "relative/path")))
 	}
 	return report
 }
@@ -185,11 +191,22 @@ func newRestoreRevisionsReport(req *RestoreRequest, ctx *restoreExecutionContext
 	}
 }
 
-func newRestoreRunReport(req *RestoreRequest, plan *Plan, storage, workspace string, revision int, restorePath string, dryRun bool) *restoreRunReport {
-	command := fmt.Sprintf("duplicacy restore -r %d -stats -ignore-owner", revision)
-	if restorePath != "" {
-		command += " -- " + shellQuote(restorePath)
+func drillCommand(revision int, selection string) string {
+	args := duplicacy.DrillRestoreArgs(revision, drillFilters(selection)...)
+	quote := false
+	for i, arg := range args {
+		if quote {
+			args[i] = shellQuote(arg)
+		}
+		if arg == "--" {
+			quote = true
+		}
 	}
+	return "duplicacy " + strings.Join(args, " ")
+}
+
+func newRestoreRunReport(req *RestoreRequest, plan *Plan, storage, workspace string, revision int, restorePath string, dryRun bool) *restoreRunReport {
+	command := drillCommand(revision, restorePath)
 	return &restoreRunReport{
 		Label:             req.Label,
 		Target:            req.Target(),
@@ -209,7 +226,7 @@ func newRestoreRunReport(req *RestoreRequest, plan *Plan, storage, workspace str
 }
 
 func newRestoreInspectReport(req *RestoreRequest, plan *Plan, storage string, revision int, pathPrefix string) *restoreInspectReport {
-	pathPrefix = strings.TrimSpace(pathPrefix)
+
 	if pathPrefix == "" {
 		pathPrefix = "<entire revision>"
 	}

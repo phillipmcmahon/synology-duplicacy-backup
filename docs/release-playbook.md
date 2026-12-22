@@ -20,6 +20,9 @@ release notes from memory, or generate release artefacts on the macOS host.
 - Use the Go container image declared in
   [`tools/release-validation/Dockerfile`](../tools/release-validation/Dockerfile);
   Dependabot monitors that Dockerfile for image updates.
+  The toolchain guard checks the image against `go.mod` and every CI
+  setup-go step. Release notes record the actual Go patch version reported
+  by the container. Keep that measured version when editing the notes.
 - Refresh coverage numbers before writing release notes.
 - Public release notes must include `Highlights`, `Operator impact`,
   `Validation`, and `Coverage`.
@@ -310,6 +313,11 @@ Rules for release notes:
 
 ### 5. Commit and Tag
 
+Keep test candidates outside the published mirror. The workflow requires
+an annotated stable `vX.Y.Z` tag pointing at the build commit. It checks the
+exact seven files and checksums and requires the four headings `Highlights`,
+`Operator impact`, `Validation` and `Coverage` before creating the release.
+
 - Commit the release prep changes.
 - Push `main`.
 - Tag the release from that exact commit, using the validated release notes as
@@ -426,14 +434,13 @@ If you need to repair only the mirror step, use:
 sh ./scripts/mirror-release-assets.sh --tag vX.Y.Z
 ```
 
-The script downloads the published release assets plus the two GitHub source
-archives into a local staging directory, creates the mirror's `latest/` and
-`archive/` directories if needed, archives older release directories, creates
-the remote latest release directory, and mirrors the files with a
-`tar`-over-SSH transfer (`tar -cf - . | ssh ...`).
-This avoids the filename
-and wildcard edge cases we saw from plain `scp` when copying files such as
-`Source code (zip)` to Synology.
+The mirror and verification scripts require Git, a recent GitHub CLI with
+release verification, SSH and Python 3. The NAS must provide Python 3 and
+keep staging, `latest` and `archive` on one filesystem. Preflight checks
+the current release and any older release about to move. The script saves
+a local receipt before transfer and rechecks the private upload before
+promotion. Older copies move only after rechecking the new release at its
+final path. See [release mirror recovery](release-mirror.md#retry-a-transfer).
 
 ### 8. Manually Verify the Complete Release
 
@@ -456,8 +463,9 @@ sh ./scripts/release-doctor.sh --tag vX.Y.Z --issue <release-issue-number>
 ```
 
 The doctor verifies that local `main` matches `origin/main`, the local and
-remote tags agree, `verify-release.sh` passes, the release issue contains the
-final closure evidence, and the project board audit passes.
+remote tags agree, `verify-release.sh` passes, the release issue is closed
+with the final closure evidence in one comment, and the project board audit
+passes. Later unrelated comments do not invalidate the recorded evidence.
 
 ## Release Failure Rule
 

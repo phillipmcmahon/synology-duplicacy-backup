@@ -15,6 +15,7 @@ type AppOptions struct {
 	PathPrefix  string
 	Primitive   PrimitiveOptions
 	InspectOnly bool
+	Links       map[string]bool
 }
 
 var ErrPickerCancelled = errors.New("restore picker cancelled")
@@ -49,6 +50,18 @@ type pickerSession struct {
 }
 
 func newApp(root *Node, opts AppOptions, session *pickerSession) *tview.Application {
+	for link := range opts.Links {
+		n := root
+		for _, part := range strings.Split(link, "/") {
+			n = n.index[part]
+			if n == nil {
+				break
+			}
+		}
+		if n != nil {
+			n.IsLink = true
+		}
+	}
 	app := tview.NewApplication()
 	tree := tview.NewTreeView()
 	tree.SetBorder(true).SetTitle(" Restore Tree Picker ")
@@ -272,7 +285,7 @@ func buildTreeNode(node *Node) *tview.TreeNode {
 }
 
 func findTreeNodeByPath(node *tview.TreeNode, path string) *tview.TreeNode {
-	path = strings.Trim(strings.TrimSpace(path), "/")
+	path = strings.Trim(path, "/")
 	if node == nil || path == "" {
 		return nil
 	}
@@ -294,6 +307,11 @@ func nodeLabel(node *Node) string {
 		name = node.Name
 	} else if node.IsDir {
 		name += "/"
+		if len(node.Children) == 0 {
+			name += "  <empty directory>"
+		}
+	} else if node.IsLink {
+		name += "  <symbolic link>"
 	}
 	suffix := ""
 	switch node.Selection {
@@ -336,6 +354,9 @@ func updateDetail(detail *tview.TextView, root *Node, node *tview.TreeNode, opts
 		return
 	}
 	kind := "file"
+	if ref.IsLink {
+		kind = "symbolic link"
+	}
 	children := 0
 	if ref.IsDir {
 		kind = "directory"
@@ -370,7 +391,7 @@ func updateDetail(detail *tview.TextView, root *Node, node *tview.TreeNode, opts
 }
 
 func formatPrimitivePreview(preview PrimitivePreview) string {
-	if len(preview.Commands) == 0 {
+	if len(preview.RestorePaths) == 0 {
 		return "  No restore primitives yet. Use Space to build a selection."
 	}
 	lines := make([]string, 0, 3+len(preview.RestorePaths)+len(preview.Commands)+len(preview.Notes))
@@ -387,7 +408,9 @@ func formatPrimitivePreview(preview PrimitivePreview) string {
 		}
 		lines = append(lines, "    - "+display)
 	}
-	lines = append(lines, "  Commands:")
+	if len(preview.Commands) > 0 {
+		lines = append(lines, "  Commands:")
+	}
 	for i, command := range preview.Commands {
 		lines = append(lines, fmt.Sprintf("    %d. %s", i+1, command))
 	}

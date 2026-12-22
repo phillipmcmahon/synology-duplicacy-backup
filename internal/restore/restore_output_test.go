@@ -90,28 +90,9 @@ func TestRestoreDiagnosticPatternDoesNotMatchPartialWords(t *testing.T) {
 	}
 }
 
-func TestRestoreDuplicacyOutputFromRestoreRunExtractsMultilineSummary(t *testing.T) {
-	output := strings.Join([]string{
-		"Restore run for homes/onsite-usb revision 2403",
-		"  Section: Duplicacy Summary",
-		"    Output             : Restored /workspace to revision 2403",
-		"Files: 225 total, 411.76M bytes",
-		"Downloaded 225 file, 411.76M bytes, 11 chunks",
-		"  Section: Safety",
-		"    Live Source        : not modified",
-	}, "\n")
-
-	got := restoreDuplicacyOutputFromRestoreRun(output)
-	for _, want := range []string{
-		"Restored /workspace to revision 2403",
-		"Files: 225 total, 411.76M bytes",
-		"Downloaded 225 file, 411.76M bytes, 11 chunks",
-	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("extracted output missing %q:\n%s", want, got)
-		}
-	}
-	if strings.Contains(got, "Live Source") {
-		t.Fatalf("extracted output should stop at next section:\n%s", got)
+func TestRestoreDiagnosticPreservesMultilineErrors(t *testing.T) {
+	got := restoreOutputForReport("Failed transfer\nSection: Safety\nResult: error on second file", false)
+	if got != "Failed transfer\nResult: error on second file" {
+		t.Fatalf("diagnostics=%q", got)
 	}
 }

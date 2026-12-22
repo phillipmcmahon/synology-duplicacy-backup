@@ -26,6 +26,7 @@ type Request struct {
 	ConfigCommand            string
 	DiagnosticsCommand       string
 	HealthCommand            string
+	HealthChunks             bool
 	NotifyCommand            string
 	RestoreCommand           string
 	RestoreWorkspace         string

@@ -67,9 +67,19 @@ if [ -z "$INPUT" ]; then
     tmp_output="$(mktemp)"
     tmp_profile="$(mktemp)"
     echo "go test -coverprofile ./..."
-    go test -coverprofile="$tmp_profile" ./... | tee "$tmp_output"
+    if ! go test -coverprofile="$tmp_profile" ./... >"$tmp_output" 2>&1; then
+        cat "$tmp_output" >&2
+        fail "coverage test command failed"
+    fi
+    cat "$tmp_output"
     INPUT="$tmp_output"
-    OVERALL="$(go tool cover -func="$tmp_profile" | awk '/^total:/ { gsub("%", "", $3); print $3 }')"
+    report="$(go tool cover -func="$tmp_profile")" || fail "could not read coverage profile"
+    OVERALL=$(printf '%s\n' "$report" | awk '/^total:/ { sub(/%$/, "", $3); print $3 }')
+    [ -n "$OVERALL" ] || fail "missing aggregate coverage"
+fi
+if [ -n "$OVERALL" ]; then
+    printf '%s\n' "$OVERALL" | awk 'NR != 1 || $0 !~ /^[0-9]+([.][0-9]+)?$/ || $0+0 > 100 { exit 1 }' ||
+        fail "invalid aggregate coverage"
 fi
 
 status=0

@@ -3,6 +3,7 @@ package lock
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -196,13 +197,13 @@ func TestAcquire_WithOwnerRestoresLockOwnership(t *testing.T) {
 	var calls []string
 	lockChown = func(path string, uid, gid int) error {
 		calls = append(calls, filepath.Base(path))
-		if uid != 1026 || gid != 100 {
-			t.Fatalf("lockChown(%q, %d, %d), want 1026:100", path, uid, gid)
+		if uid != os.Getuid() || gid != os.Getgid() {
+			t.Fatalf("lockChown(%q, %d, %d), want current user", path, uid, gid)
 		}
 		return nil
 	}
 
-	lk := NewWithOwner(dir, "test-acquire-owner", 1026, 100)
+	lk := NewWithOwner(dir, "test-acquire-owner", os.Getuid(), os.Getgid())
 	if err := lk.Acquire(); err != nil {
 		t.Fatalf("Acquire() error = %v", err)
 	}
@@ -237,11 +238,10 @@ func TestAcquire_StaleLockNoPIDFile(t *testing.T) {
 	// Create a lock dir but no PID file (corrupt lock)
 	os.MkdirAll(lk.Path, 0755)
 
-	// Should still succeed by removing stale lock
-	if err := lk.Acquire(); err != nil {
-		t.Fatalf("Acquire (no PID file) failed: %v", err)
+	requireLockPhase(t, lk.Acquire(), "held")
+	if _, err := os.Stat(lk.Path); err != nil {
+		t.Fatalf("uncertain lock must survive: %v", err)
 	}
-	defer lk.Release()
 }
 
 func TestAcquire_StaleLockInvalidPID(t *testing.T) {
@@ -252,11 +252,10 @@ func TestAcquire_StaleLockInvalidPID(t *testing.T) {
 	os.MkdirAll(lk.Path, 0755)
 	os.WriteFile(lk.PIDFile, []byte("not-a-pid"), 0644)
 
-	// Should succeed by removing stale lock (readPID returns error)
-	if err := lk.Acquire(); err != nil {
-		t.Fatalf("Acquire (invalid PID) failed: %v", err)
+	requireLockPhase(t, lk.Acquire(), "held")
+	if _, err := os.Stat(lk.Path); err != nil {
+		t.Fatalf("uncertain lock must survive: %v", err)
 	}
-	defer lk.Release()
 }
 
 func TestAcquire_CreateParentFailureReturnsLockError(t *testing.T) {
@@ -628,4 +627,105 @@ func TestAcquire_DifferentLabelsSucceed(t *testing.T) {
 		t.Fatalf("Acquire label-b should succeed (different label): %v", err)
 	}
 	defer lk2.Release()
+}
+
+func TestHeldBeforePIDPublication(t *testing.T) {
+	restoreLockHooks(t)
+	parent := t.TempDir()
+	first := NewWithOwner(parent, "homes", os.Getuid(), os.Getgid())
+	other := New(parent, "homes")
+	writer := lockWriteFile
+	lockWriteFile = func(path string, b []byte, mode os.FileMode) error {
+		requireLockPhase(t, other.Acquire(), "held")
+		if other.Release() {
+			t.Fatal("foreign release while initialising")
+		}
+		return writer(path, b, mode)
+	}
+	if err := first.Acquire(); err != nil {
+		t.Fatal(err)
+	}
+	lockWriteFile = writer
+	if other.Release() {
+		t.Fatal("foreign handle released same-PID lock")
+	}
+	if err := os.Remove(first.PIDFile); err != nil {
+		t.Fatal(err)
+	}
+	if first.Release() {
+		t.Fatal("released an unreadable PID")
+	}
+	requireLockPhase(t, other.Acquire(), "held")
+}
+
+func TestTwoStaleContenders(t *testing.T) {
+	parent := t.TempDir()
+	a, b := New(parent, "same"), New(parent, "same")
+	if err := os.Mkdir(a.Path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(a.PIDFile, []byte("99999999"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ch := make(chan error, 2)
+	go func() { ch <- a.Acquire() }()
+	go func() { ch <- b.Acquire() }()
+	x, y := <-ch, <-ch
+	if (x == nil) == (y == nil) {
+		t.Fatalf("one holder required: %v, %v", x, y)
+	}
+	if a.guard != nil {
+		a.Release()
+	} else {
+		b.Release()
+	}
+}
+
+func TestLockOwnerExit(t *testing.T) {
+	if dir := os.Getenv("TEST_LOCK_OWNER_DIR"); dir != "" {
+		if err := New(dir, "dead").Acquire(); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	dir := t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestLockOwnerExit$")
+	cmd.Env = append(os.Environ(), "TEST_LOCK_OWNER_DIR="+dir)
+	if body, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child %v %s", err, body)
+	}
+	l := New(dir, "dead")
+	if err := l.Acquire(); err != nil {
+		t.Fatal(err)
+	}
+	if !l.Release() {
+		t.Fatal("release failed after recovery")
+	}
+}
+
+func TestGuardAndPIDFailureRollback(t *testing.T) {
+	restoreLockHooks(t)
+	l := New(t.TempDir(), "target")
+	if err := os.Mkdir(l.Path+".guard", 0700); err != nil {
+		t.Fatal(err)
+	}
+	requireLockPhase(t, l.Acquire(), "guard")
+	if err := os.Remove(l.Path + ".guard"); err != nil {
+		t.Fatal(err)
+	}
+	write := lockWriteFile
+	lockWriteFile = func(string, []byte, os.FileMode) error { return os.ErrPermission }
+	if err := l.Acquire(); !errors.Is(err, os.ErrPermission) {
+		t.Fatal(err)
+	}
+	lockWriteFile = write
+	if err := l.Acquire(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(l.PIDFile, []byte("456"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if l.Release() {
+		t.Fatal("removed changed lock")
+	}
 }

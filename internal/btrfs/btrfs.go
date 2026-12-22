@@ -91,11 +91,16 @@ func valueOrUnknown(value string) string {
 // Returns a [*errors.SnapshotError] on failure with context including
 // source and target paths.
 func CreateSnapshot(runner execpkg.Runner, source, target string, dryRun bool) error {
+	return CreateSnapshotContext(context.Background(), runner, source, target, dryRun)
+}
+
+// CreateSnapshotContext waits for the snapshot command to exit even on cancellation.
+func CreateSnapshotContext(ctx context.Context, runner execpkg.Runner, source, target string, dryRun bool) error {
 	if dryRun {
 		return nil
 	}
 
-	if _, _, err := runner.Run(context.Background(), "btrfs", "subvolume", "snapshot", "-r", source, target); err != nil {
+	if _, _, err := runner.Run(ctx, "btrfs", "subvolume", "snapshot", "-r", source, target); err != nil {
 		return apperrors.NewSnapshotError("create", fmt.Errorf("failed to create snapshot: %w", err), "source", source, "target", target)
 	}
 

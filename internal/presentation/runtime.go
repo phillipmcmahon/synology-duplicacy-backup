@@ -37,8 +37,8 @@ func NewRuntimePresenter(now func() time.Time, log *logger.Logger, verbose bool)
 }
 
 var backupRevisionPattern = regexp.MustCompile(`(?i)revision\s+(\d+)\s+completed`)
-var backupDurationPattern = regexp.MustCompile(`(?i)^Total running time:\s*(.+)$`)
-var backupFilesPattern = regexp.MustCompile(`(?i)^Files:\s*(.+)$`)
+var backupDurationPattern = regexp.MustCompile(`(?i)^(?:.*INFO +BACKUP_STATS +)?Total running time:\s*(.+)$`)
+var backupFilesPattern = regexp.MustCompile(`(?i)^(?:.*INFO +BACKUP_STATS +)?Files:\s*(.+)$`)
 
 func (p *RuntimePresenter) PrintHeader(data HeaderData) {
 	p.log.PrintSeparator()

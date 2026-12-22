@@ -10,6 +10,7 @@ type Node struct {
 	Name      string
 	Path      string
 	IsDir     bool
+	IsLink    bool
 	Children  []*Node
 	Parent    *Node
 	Selection SelectionState

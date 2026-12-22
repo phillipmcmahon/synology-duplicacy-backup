@@ -22,11 +22,14 @@ type configForRestore struct {
 }
 
 type restoreRunContext struct {
-	plan      *Plan
-	storage   string
-	secrets   *secrets.Secrets
-	workspace string
-	meta      Metadata
+	prepared   bool
+	paths      []string
+	selections map[string]*drillSelection
+	plan       *Plan
+	storage    string
+	secrets    *secrets.Secrets
+	workspace  string
+	meta       Metadata
 }
 
 func newRestoreRunContext(req *RestoreRequest, meta Metadata, rt Env, deps RestoreDeps) (*restoreRunContext, error) {
@@ -96,7 +99,7 @@ func newRestoreExecutionContext(req *RestoreRequest, meta Metadata, rt Env, allo
 		}
 	}
 
-	workspace, mode, cleanup, err := restoreWorkspaceForRead(req, plan, rt, allowTemporary, deps)
+	workspace, mode, cleanup, err := restoreWorkspaceForRead(req, plan, cfg.Storage, rt, allowTemporary, deps)
 	if err != nil {
 		return nil, err
 	}

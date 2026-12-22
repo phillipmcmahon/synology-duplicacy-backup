@@ -54,6 +54,10 @@ func parseHealthFailureRequest(args []string) *workflowcore.Request {
 
 	var positional []string
 	for i := 0; i < len(args); i++ {
+		if args[i] == "--chunks" {
+			req.HealthChunks = true
+			continue
+		}
 		handled := consumeSharedFlagForFailure(args, &i, req, sharedFlagOptions{
 			target:      true,
 			verbose:     true,

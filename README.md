@@ -71,10 +71,15 @@ In practice:
 - Read-only btrfs snapshots for consistent backups
 - Named storage entries for onsite and offsite backups
 - Guided full and selective restore drills into safe workspaces
-- Read-only health, doctor, and verify checks for automation
+- Health and doctor checks for automation. `health verify` checks revision
+  references by default. `health verify --chunks` reads chunk contents for all
+  visible revisions using a fresh cache and can download the entire history.
+  Follow up with a restore drill and compare the bytes of a known file.
 - Redacted diagnostics bundles for operator support
 - Managed update and rollback commands for installed NAS deployments
-- Threshold-guarded prune with optional forced override
+- Threshold-guarded prune with a repository preview. `prune --dry-run`
+  reads the native deletion plan. `cleanup-storage --dry-run` only simulates
+  the command. Keep other clients idle during exclusive maintenance.
 - Dry-run support for previewing actions
 - Structured logging with rotation
 - TOML-based per-label configuration with named storage entries
@@ -261,13 +266,22 @@ Core operating rules:
   and delegates to `restore run`, which prepares the drill workspace when
   needed. At the restore-point prompt, enter the displayed choice number, or
   type a revision ID with `r<id>` or `rev <id>`.
-- `restore plan` is read-only. It prints the resolved context and Duplicacy
-  commands for a safe drill workspace, but it does not execute restores.
+- `restore plan` is read-only. It shows workspace and listing instructions,
+  wrapper commands for full and selective restores and a copy-back preview.
 - `restore list-revisions` is read-only. It lists visible backup revisions
   without restoring data.
 - `restore run` prepares or reuses a drill workspace, restores only there, and
   never copies data back to the live source. Use `--path` for one file or a
-  Duplicacy pattern such as `docs/*` for a subtree.
+  quoted glob such as `'docs/*'` for a subtree. Filter directives and
+  `@file` are treated as path text. The manifest and restore commands skip
+  Duplicacy hooks. A confirmed retry also checks the existing job and
+  restricts its preferences file to the owner. The wrapper keeps directories
+  traversable and files readable by the operator even when DSM recorded
+  mode `000`. The drill uses private permissions. Check the destination
+  ACL separately before returning restored data to service. See
+  [Synology drill permissions](docs/restore-drills.md#synology-permissions-in-the-drill-workspace).
+  The `rsync -rt` preview skips symbolic links and new files can retain
+  restrictive modes. Review the [copy-back guidance](docs/restore-drills.md#copy-back-deliberately).
 - Use `sudo` for `restore select`, `restore list-revisions`, and `restore run`
   against path-based local repositories because their snapshot and chunk
   metadata is root-protected. Object and remote restore remains operator-user

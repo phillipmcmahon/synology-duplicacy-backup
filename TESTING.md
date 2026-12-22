@@ -9,7 +9,53 @@ The test suite follows the same layered architecture as the application:
 - `Executor` tests validate side effects and phase ordering
 - `cmd/duplicacy-backup` tests exercise the real `runWithArgs` entrypoint
 
-All external commands are still mocked through `internal/exec.Runner`.
+The Go suite uses `internal/exec.Runner` for command mocks. A separate
+Linux smoke test exercises the real Duplicacy CLI.
+
+## Restore permission regression
+
+Run `scripts/smoke-restore-permissions.sh` as a non-root Linux user with
+Python 3, Duplicacy 3.3.1 and Go 1.26 on PATH. Populate the Go module cache
+first with `go mod download`. The test builds a temporary binary that
+substitutes the DSM platform check using a Go overlay. Release builds keep
+the production check.
+
+The script uses a disposable local repository. It checks archived mode
+`000`, content, permissions, file and directory times, links, scope,
+repeat restores and conflicts. It also checks that a dry run preserves
+legacy permissions and that a confirmed retry tightens job permissions
+without changing the credential bytes. The Go test `TestRestoreDSMModeZeroParents`
+adds a non-empty locked parent and child. Linux cannot back up that tree as
+an ordinary user without a DSM ACL. Confirm the full artist selection on
+DSM before deploying the release candidate.
+
+### Native integrity and retention checks
+
+The restore script also runs `scripts/smoke-integrity.py`. A disposable
+store receives a good, truncated, zero-byte and recovered object in turn.
+Check the separate verification results, exit codes and a byte-for-byte
+restore. The real CLI job pins the Linux amd64 Duplicacy 3.3.1 release by
+SHA-256. It runs these commands as an ordinary Linux user with Python 3,
+Go 1.26 and `liblz4.so.1` available.
+
+```sh
+go mod download
+sh scripts/smoke-restore-permissions.sh
+DUPLICACY_NATIVE_TEST=1 go test -count=1 -run '^TestNativeTwoPruneCycles$' ./internal/workflow
+go test -run '^$' -bench '^BenchmarkManifestSelection$' -benchmem ./internal/restore
+```
+
+The native prune test ages a disposable revision, runs a preview and an
+ordinary prune, adds a revision, simulates an interruption before a second
+prune and checks reclamation and both retained restores. It uses no NAS
+credentials. The benchmark uses 100,000 synthetic entries and excludes
+network and native process time. Record wall time and peak memory on a
+representative NAS job separately.
+
+The offline mirror tests under `make validate` also require Python 3 and
+`jq`. They simulate GitHub and SSH using local test programs and test a
+disconnection on either side of the promotion step. The real NAS acceptance
+check remains a separate release task.
 
 ## Quick Start
 
@@ -33,11 +79,17 @@ The standard Linux setup is documented in
 
 For the full release process, use [`docs/release-playbook.md`](docs/release-playbook.md).
 
+## Toolchain consistency
+
+`scripts/test-release-toolchain.sh` checks the Go series in `go.mod`,
+the Docker image and every CI job. Its negative tests simulate a changed
+image, one mismatched CI job and a missing pin. Both `make validate` and
+CI run it. Release prep checks the container's own Go version and includes
+the measured patch version in the notes.
+
 ## Current Release Baseline
 
-Current public release baseline: `v11.0.5`
-
-Active release-prep target: none
+Release baseline for `v11.0.7`
 
 The baseline block is refreshed during release prep; `make release-prep`
 should be the reminder to update it before publishing.
@@ -49,7 +101,7 @@ Representative Linux Go 1.26 validation for the current release baseline:
 - `go run honnef.co/go/tools/cmd/staticcheck ./...`
 - `go test -cover ./...`
 
-Current Linux Go 1.26 development validation snapshot:
+Linux Go 1.26 validation results for this baseline
 
 - `go test ./...`
 - `go vet ./...`
@@ -61,23 +113,26 @@ Current Linux Go 1.26 development validation snapshot:
   - `internal/secrets`: `93.1%`
   - `internal/exec`: `95.2%`
   - `internal/duplicacy`: `89.7%`
-- overall coverage: `87.7%`
-- `cmd/duplicacy-backup`: `86.4%`
-- `internal/command`: `85.8%`
-- `internal/config`: `88.3%`
-- `internal/duplicacy`: `89.7%`
-- `internal/exec`: `95.2%`
+- overall coverage: `88.9%`
+- `cmd/duplicacy-backup`: `86.7%`
+- `internal/btrfs`: `94.4%`
+- `internal/command`: `86.9%`
+- `internal/config`: `88.8%`
+- `internal/displaytime`: `88.2%`
+- `internal/duplicacy`: `93.1%`
+- `internal/errors`: `100.0%`
+- `internal/exec`: `95.7%`
 - `internal/health`: `87.8%`
-- `internal/lock`: `87.2%`
-- `internal/logger`: `89.5%`
-- `internal/notify`: `91.1%`
+- `internal/lock`: `91.1%`
+- `internal/logger`: `89.6%`
+- `internal/notify`: `91.9%`
 - `internal/operator`: `89.4%`
 - `internal/presentation`: `92.1%`
-- `internal/restore`: `86.0%`
-- `internal/restorepicker`: `88.9%`
+- `internal/restore`: `87.4%`
+- `internal/restorepicker`: `90.0%`
 - `internal/secrets`: `93.1%`
-- `internal/update`: `85.3%`
-- `internal/workflow`: `85.9%`
+- `internal/update`: `86.6%`
+- `internal/workflow`: `87.7%`
 - `internal/workflowcore`: `90.7%`
 
 Additional #294 validation:

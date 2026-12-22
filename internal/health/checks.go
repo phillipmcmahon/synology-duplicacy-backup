@@ -11,6 +11,7 @@ import (
 	"github.com/phillipmcmahon/synology-duplicacy-backup/internal/operator"
 	"github.com/phillipmcmahon/synology-duplicacy-backup/internal/presentation"
 	"github.com/phillipmcmahon/synology-duplicacy-backup/internal/workflow"
+	"github.com/phillipmcmahon/synology-duplicacy-backup/internal/workflowcore"
 )
 
 func (h *HealthRunner) runStatusChecks(report *Report, req *HealthRequest, cfg *config.Config, plan *Plan, state *RunState, dup *duplicacy.Setup) []duplicacy.RevisionInfo {
@@ -87,7 +88,7 @@ func (h *HealthRunner) runLocalRepositorySudoStatusChecks(report *Report, req *H
 	}
 }
 
-func (h *HealthRunner) runDoctorChecks(report *Report, req *HealthRequest, cfg *config.Config, plan *Plan, dup *duplicacy.Setup) {
+func (h *HealthRunner) runDoctorChecks(report *Report, req *HealthRequest, cfg *config.Config, plan *Plan) {
 	verifyMode := req.Command == "verify"
 	if _, err := os.Stat(plan.Paths.SnapshotSource); err != nil {
 		if verifyMode {
@@ -119,22 +120,15 @@ func (h *HealthRunner) runDoctorChecks(report *Report, req *HealthRequest, cfg *
 		h.evaluateHealthRecency(report, cfg.Health, "doctor", "Last doctor run")
 	}
 
-	stopValidating := h.presenter.StartStatusActivity("Validating repository access")
+	// The status listing has already opened the configured repository.
+	// Do not walk all historical file lists a second time for an access probe.
 	if localRepositoryRequiresSudo(cfg, h.rt) {
-		stopValidating()
-		if req.Command == "verify" {
-			report.AddVerifyFailureCode(verifyFailureAccessFailed)
-		}
+		report.AddVerifyFailureCode(VerifyFailurePrivilege)
 		report.AddCheck("Repository access", "fail", localRepositoryHealthSudoMessage())
-	} else if err := dup.ValidateRepo(); err != nil {
-		stopValidating()
-		if req.Command == "verify" {
-			report.AddVerifyFailureCode(verifyFailureAccessFailed)
-		}
-		report.AddCheck("Repository access", "fail", operator.Message(err))
+	} else if result, _, _ := CheckResult(report, "Latest revision"); result == "fail" {
+		report.AddCheck("Repository access", "fail", "Revision listing failed")
 	} else {
-		stopValidating()
-		report.AddCheck("Repository access", "pass", "Validated")
+		report.AddCheck("Repository access", "pass", "Validated by revision listing")
 	}
 }
 
@@ -153,12 +147,18 @@ type btrfsReadinessReport struct {
 
 func (h *HealthRunner) runBtrfsReadinessChecks(plan *Plan) btrfsReadinessReport {
 	return btrfsReadinessReport{
-		RootErr:   btrfs.CheckVolume(h.runner, h.meta.RootVolume, false),
+		RootErr:   btrfs.CheckVolume(h.runner, workflowcore.RootVolumeForSource(plan.Paths.SnapshotSource), false),
 		SourceErr: btrfs.CheckVolume(h.runner, plan.Paths.SnapshotSource, false),
 	}
 }
 
 func (h *HealthRunner) runVerifyChecks(report *Report, cfg *config.Config, dup *duplicacy.Setup, revisions []duplicacy.RevisionInfo) {
+	depth := "References only, file contents were not read"
+	deep := report.VerificationDepth == "chunks"
+	if deep {
+		depth = "Chunk contents, fresh verification cache"
+	}
+	report.AddDisplayCheck("Verification depth", "info", depth)
 	if report.HasVerifyFailureCode(verifyFailureListingFailed) {
 		report.RevisionCount = 0
 		report.CheckedRevisionCount = 0
@@ -195,10 +195,21 @@ func (h *HealthRunner) runVerifyChecks(report *Report, cfg *config.Config, dup *
 	}
 
 	status := fmt.Sprintf("Checking revision integrity for this backup (%d total)", len(revisions))
+	if deep {
+		status = "Reading chunk contents for all visible revisions"
+	}
 	stopVerifying := h.presenter.StartStatusActivity(status)
-	results, _, err := dup.CheckVisibleRevisions()
+	last := time.Now()
+	report.VerificationStarted = true
+	outcome, err := dup.CheckReferences(deep, func(progress string) {
+		if time.Since(last) >= 30*time.Second {
+			h.log.PrintLine("Chunks read", progress)
+			last = time.Now()
+		}
+	})
+	results := outcome.Rows
 	stopVerifying()
-	if err != nil {
+	if err != nil && len(results) == 0 {
 		report.AddVerifyFailureCode(verifyFailureAccessFailed)
 		report.CheckedRevisionCount = 0
 		report.PassedRevisionCount = 0
@@ -222,7 +233,7 @@ func (h *HealthRunner) runVerifyChecks(report *Report, cfg *config.Config, dup *
 	}
 
 	verifiedResult := "pass"
-	if len(reconciled.MissingRevisions) > 0 {
+	if len(reconciled.MissingRevisions) > 0 || err != nil {
 		verifiedResult = "fail"
 	}
 	report.AddDisplayCheck("Revisions checked", verifiedResult, fmt.Sprintf("%d", report.CheckedRevisionCount))
@@ -237,23 +248,29 @@ func (h *HealthRunner) runVerifyChecks(report *Report, cfg *config.Config, dup *
 	}
 	report.AddDisplayCheck("Revisions failed", failedResult, failedSummary)
 
-	if len(reconciled.MissingRevisions) > 0 {
+	switch {
+	case len(reconciled.MissingRevisions) > 0 || report.FailedRevisionCount > 0:
 		report.AddCheck("Integrity check", "fail", IntegrityCheckFailureMessage(report.FailedRevisions, reconciled.MissingRevisions))
 		for _, check := range reconciled.DetailChecks {
 			report.AddDisplayCheck(check.Name, check.Result, check.Message)
 		}
-		h.evaluateHealthRecency(report, cfg.Health, "verify", "Last verify run")
-		return
-	}
-	if report.FailedRevisionCount > 0 {
-		report.AddCheck("Integrity check", "fail", IntegrityCheckFailureMessage(report.FailedRevisions, nil))
-		for _, check := range reconciled.DetailChecks {
-			report.AddDisplayCheck(check.Name, check.Result, check.Message)
+	case err != nil:
+		report.AddVerifyFailureCode(VerifyFailureIncomplete)
+		message := outcome.Problem
+		if message == "" {
+			message = "Duplicacy did not complete the check successfully"
 		}
-		h.evaluateHealthRecency(report, cfg.Health, "verify", "Last verify run")
-		return
+		report.AddCheck("Integrity check", "fail", message+". Passing revision rows cover references only")
+	default:
+		report.VerificationPassed = true
+		message := "All listed revisions reference existing chunks"
+		if deep {
+			report.VerifiedChunks = outcome.Chunks
+			report.AddDisplayCheck("Verified chunks", "pass", fmt.Sprint(outcome.Chunks))
+			message = "Chunk contents verified for all listed revisions"
+		}
+		report.AddCheck("Integrity check", "pass", message)
 	}
-	report.AddCheck("Integrity check", "pass", "All revisions validated")
 	h.evaluateHealthRecency(report, cfg.Health, "verify", "Last verify run")
 }
 

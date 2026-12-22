@@ -473,8 +473,8 @@ func TestPickerInputCaptureTogglesSelectionAndGeneratesPrimitives(t *testing.T) 
 	if !session.generated || session.cancelled {
 		t.Fatalf("session = %#v, want generated and not cancelled", session)
 	}
-	if len(session.result) != 1 || session.result[0] != "" {
-		t.Fatalf("session result = %#v, want full revision marker", session.result)
+	if strings.Join(session.result, ",") != "docs/*,music/*" {
+		t.Fatalf("session result = %#v, want both visible subtrees", session.result)
 	}
 }
 

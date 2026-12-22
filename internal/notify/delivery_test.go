@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -149,8 +150,8 @@ func TestNtfyMessageBodySimplifiesSudoHealthAlert(t *testing.T) {
 		"Health unhealthy for homes/onsite-usb",
 		"homes", "onsite-usb", "local", "", "verify", "unhealthy", map[string]any{
 			"message":                  "Repository access: Requires sudo: local filesystem repository is root-protected",
-			"failure_code":             "verify_access_failed",
-			"failure_codes":            []string{"verify_access_failed"},
+			"failure_code":             "verify_privilege_required",
+			"failure_codes":            []string{"verify_privilege_required"},
 			"recommended_action_codes": []string{"check_storage_access", "recheck_repository_state"},
 		},
 	)
@@ -415,6 +416,58 @@ func TestNtfyPriorityMapping(t *testing.T) {
 	for severity, want := range tests {
 		if got := ntfyPriority(severity); got != want {
 			t.Fatalf("ntfyPriority(%q) = %q, want %q", severity, got, want)
+		}
+	}
+}
+
+func TestDeliveryRequiresDirectPOSTSuccess(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path == "/login" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		switch r.URL.Path {
+		case "/redirect":
+			http.Redirect(w, r, "/login", http.StatusFound)
+		case "/deny":
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer server.Close()
+	for path, want := range map[string]string{"/redirect": "302", "/deny": "403", "/direct": ""} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = doRequest(req, "webhook")
+		if (want == "" && err != nil) || (want != "" && (err == nil || !strings.Contains(err.Error(), want))) {
+			t.Errorf("%s: got %v, want %q", path, err, want)
+		}
+	}
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/direct", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := doRequest(req, "ntfy"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timeout: got %v", err)
+	}
+}
+
+func TestVerifyAccessFailurePreservesStorageReason(t *testing.T) {
+	for _, tc := range []struct{ target, location, reason string }{
+		{"onsite-garage", "local", "S3 request failed"},
+		{"mounted-share", "remote", "Mount unavailable"},
+	} {
+		payload := NewPayload(time.Now(), 1, "critical", "health", "health_unhealthy",
+			"Verification failed", "homes", tc.target, tc.location, "", "verify", "unhealthy",
+			map[string]any{"failure_code": "verify_access_failed", "message": tc.reason})
+		body := ntfyMessageBody(payload)
+		if !strings.Contains(body, tc.reason) || strings.Contains(body, "sudo") ||
+			strings.Contains(body, "root-protected") || strings.Contains(ntfyTags(payload), "needs-sudo") {
+			t.Errorf("wrong advice for %s: %s", tc.target, body)
 		}
 	}
 }

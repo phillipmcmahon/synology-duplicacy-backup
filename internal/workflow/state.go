@@ -1,12 +1,16 @@
 package workflow
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"time"
 
+	"github.com/phillipmcmahon/synology-duplicacy-backup/internal/lock"
 	"github.com/phillipmcmahon/synology-duplicacy-backup/internal/workflowcore"
 )
 
@@ -37,13 +41,7 @@ func saveRunState(meta Metadata, label, storageName string, state *RunState) err
 	if state == nil {
 		return nil
 	}
-	if err := os.MkdirAll(meta.StateDir, 0700); err != nil {
-		return fmt.Errorf("failed to create state directory %s: %w", meta.StateDir, err)
-	}
-	if err := os.Chmod(meta.StateDir, 0700); err != nil {
-		return fmt.Errorf("failed to set state directory permissions on %s: %w", meta.StateDir, err)
-	}
-	if err := chownProfilePath(meta, meta.StateDir); err != nil {
+	if err := preparePrivateDirectory(meta, meta.StateDir); err != nil {
 		return err
 	}
 	state.Label = label
@@ -54,16 +52,43 @@ func saveRunState(meta Metadata, label, storageName string, state *RunState) err
 	}
 	body = append(body, '\n')
 	path := stateFilePath(meta, label, storageName)
-	if err := os.WriteFile(path, body, 0600); err != nil {
-		return fmt.Errorf("failed to write state file %s: %w", path, err)
-	}
-	if err := os.Chmod(path, 0600); err != nil {
-		return fmt.Errorf("failed to set state file permissions on %s: %w", path, err)
-	}
-	if err := chownProfilePath(meta, path); err != nil {
+	return writePrivateFile(meta, path, bytes.NewReader(body))
+}
+
+func preparePrivateDirectory(meta Metadata, path string) error {
+	if err := os.MkdirAll(path, 0700); err != nil {
 		return err
 	}
-	return nil
+	if st, err := os.Lstat(path); err != nil || !st.IsDir() {
+		return fmt.Errorf("not a private directory: %s", path)
+	}
+	if err := os.Chmod(path, 0700); err != nil {
+		return err
+	}
+	return chownProfilePath(meta, path)
+}
+
+// writePrivateFile publishes only complete files. The temporary file is
+// created on the destination filesystem to keep rename atomic.
+func writePrivateFile(meta Metadata, path string, body io.Reader) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err = io.Copy(tmp, body); err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err := chownProfilePath(meta, tmp.Name()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 func chownProfilePath(meta Metadata, path string) error {
@@ -111,8 +136,14 @@ func updateHealthCheckState(meta Metadata, label, target string, checkType strin
 			state.LastStatusAt = formatted
 		case "doctor":
 			state.LastDoctorAt = formatted
-		case "verify":
+		case "verify", "verify_success", "chunks_success":
 			state.LastVerifyAt = formatted
+			if checkType != "verify" {
+				state.LastSuccessfulVerifyAt = formatted
+			}
+			if checkType == "chunks_success" {
+				state.LastSuccessfulChunkVerifyAt = formatted
+			}
 		}
 		return nil
 	})
@@ -125,6 +156,14 @@ func UpdateHealthCheckState(meta Metadata, label, target string, checkType strin
 }
 
 func mutateRunState(meta Metadata, label, target string, mutate func(*RunState) error) error {
+	if err := preparePrivateDirectory(meta, meta.StateDir); err != nil {
+		return err
+	}
+	guard, err := lock.Guard(stateFilePath(meta, label, target)+".guard", meta.ProfileOwnerUID, meta.ProfileOwnerGID, meta.HasProfileOwner, true)
+	if err != nil {
+		return fmt.Errorf("lock run state: %w", err)
+	}
+	defer guard.Close()
 	state := &RunState{}
 	if existing, err := loadRunState(meta, label, target); err == nil {
 		state = existing

@@ -34,11 +34,11 @@ func dispatchCommand(cmd command.Command, meta workflow.Metadata, rt workflow.En
 	}
 	if cmd.RequiresDSM() {
 		if err := requireSynologyDSM(); err != nil {
-			return writeCommandFailure("", err)
+			return writePreflightFailure(cmd, rt, err)
 		}
 	}
 	if err := validateRootExecution(cmd, rt); err != nil {
-		return writeCommandFailure("", err)
+		return writePreflightFailure(cmd, rt, err)
 	}
 
 	switch cmd.Family() {
@@ -63,6 +63,14 @@ func dispatchCommand(cmd command.Command, meta workflow.Metadata, rt workflow.En
 		}
 	}
 	return writeCommandFailure("", workflowcore.NewRequestError("no dispatch handler registered for command %q", cmd.Name()))
+}
+
+func writePreflightFailure(cmd command.Command, rt workflow.Env, err error) int {
+	if cmd.Family() == command.CommandFamilyHealth {
+		healthReq := healthpkg.NewHealthRequest(cmd.Request())
+		return writeHealthFailure(&healthReq, rt, operator.Message(err))
+	}
+	return writeCommandFailure("", err)
 }
 
 type directRootProfilePolicy struct {
@@ -251,7 +259,7 @@ func runHealthRequest(req *workflow.Request, meta workflow.Metadata, rt workflow
 	healthReq := healthpkg.NewHealthRequest(req)
 	log, err := initLogger(meta)
 	if err != nil {
-		return writeHealthLoggerFailure(&healthReq, rt, err)
+		return writeHealthFailure(&healthReq, rt, fmt.Sprintf("Failed to initialise logger: %v", err))
 	}
 	log.SetVerbose(healthReq.Verbose)
 
@@ -266,14 +274,18 @@ func runHealthRequest(req *workflow.Request, meta workflow.Metadata, rt workflow
 
 func runRuntimeRequest(req *workflow.Request, meta workflow.Metadata, rt workflow.Env) int {
 	runtimeReq := workflow.NewRuntimeRequest(req)
-	log, err := initLogger(meta)
+	logMeta := meta
+	logMeta.ScriptName = logger.RuntimeName(meta.ScriptName, runtimeReq.Label, runtimeReq.Target())
+	log, err := initLogger(logMeta)
 	if err != nil {
 		return writeRuntimeLoggerFailure(&runtimeReq, rt, err)
 	}
 	log.SetVerbose(runtimeReq.Verbose)
 	startedAt := rt.Now()
 
-	runner := execpkg.NewCommandRunner(log, runtimeReq.DryRun)
+	// Policy previews need real listing and native prune -dry-run calls.
+	// The workflow keeps DryRun set and never runs the applying command.
+	runner := execpkg.NewCommandRunner(log, runtimeReq.DryRun && !runtimeReq.DoPrune())
 	planner := workflow.NewPlanner(meta, rt, log, runner)
 	plan, err := planner.Build(&runtimeReq)
 	if err != nil {
@@ -320,11 +332,11 @@ func writeJSONSummaryFailure(err error) {
 	writeDirectError("Failed to write JSON summary: %v", err)
 }
 
-func writeHealthLoggerFailure(req *healthpkg.HealthRequest, rt workflow.Env, err error) int {
-	writeDirectError("Failed to initialise logger: %v", err)
+func writeHealthFailure(req *healthpkg.HealthRequest, rt workflow.Env, message string) int {
+	writeDirectError("%s", message)
 	if req.JSONSummary {
-		report := healthpkg.NewFailureHealthReport(req, req.Command, fmt.Sprintf("Failed to initialise logger: %v", err), rt.Now())
-		_ = healthpkg.WriteHealthReport(os.Stdout, report)
+		report := healthpkg.NewFailureHealthReport(req, req.Command, message, rt.Now())
+		return writeHealthJSONSummary(os.Stdout, report, exitCodeHealthUnhealthy)
 	}
 	return exitCodeHealthUnhealthy
 }

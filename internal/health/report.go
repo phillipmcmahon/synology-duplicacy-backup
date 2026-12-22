@@ -29,38 +29,46 @@ type RevisionResult struct {
 }
 
 type Report struct {
-	Status               string           `json:"status"`
-	CheckType            string           `json:"check_type"`
-	Label                string           `json:"label"`
-	Target               string           `json:"storage"`
-	Mode                 string           `json:"mode"`
-	Location             string           `json:"location,omitempty"`
-	CheckedAt            string           `json:"checked_at"`
-	LastSuccessAt        string           `json:"last_success_at,omitempty"`
-	LastDoctorRunAt      string           `json:"last_doctor_run_at,omitempty"`
-	LastVerifyRunAt      string           `json:"last_verify_run_at,omitempty"`
-	RevisionCount        int              `json:"revision_count,omitempty"`
-	LatestRevision       int              `json:"latest_revision,omitempty"`
-	LatestRevisionAt     string           `json:"latest_revision_at,omitempty"`
-	CheckedRevisionCount int              `json:"checked_revision_count,omitempty"`
-	PassedRevisionCount  int              `json:"passed_revision_count,omitempty"`
-	FailedRevisionCount  int              `json:"failed_revision_count,omitempty"`
-	FailedRevisions      []int            `json:"failed_revisions,omitempty"`
-	FailureCode          string           `json:"failure_code,omitempty"`
-	FailureCodes         []string         `json:"failure_codes,omitempty"`
-	RecommendedActions   []string         `json:"recommended_action_codes,omitempty"`
-	RevisionResults      []RevisionResult `json:"revision_results,omitempty"`
-	Issues               []Issue          `json:"issues,omitempty"`
-	Checks               []Check          `json:"checks,omitempty"`
-	NotificationSent     bool             `json:"notification_sent"`
-	StartedAt            time.Time        `json:"-"`
-	CompletedAt          time.Time        `json:"-"`
+	VerificationStarted         bool             `json:"-"`
+	VerificationDepth           string           `json:"verification_depth,omitempty"`
+	VerifiedChunks              int              `json:"verified_chunks,omitempty"`
+	VerificationPassed          bool             `json:"verification_passed,omitempty"`
+	LastSuccessfulVerifyAt      string           `json:"last_successful_verify_at,omitempty"`
+	LastSuccessfulChunkVerifyAt string           `json:"last_successful_chunk_verify_at,omitempty"`
+	Status                      string           `json:"status"`
+	CheckType                   string           `json:"check_type"`
+	Label                       string           `json:"label"`
+	Target                      string           `json:"storage"`
+	Mode                        string           `json:"mode"`
+	Location                    string           `json:"location,omitempty"`
+	CheckedAt                   string           `json:"checked_at"`
+	LastSuccessAt               string           `json:"last_success_at,omitempty"`
+	LastDoctorRunAt             string           `json:"last_doctor_run_at,omitempty"`
+	LastVerifyRunAt             string           `json:"last_verify_run_at,omitempty"`
+	RevisionCount               int              `json:"revision_count,omitempty"`
+	LatestRevision              int              `json:"latest_revision,omitempty"`
+	LatestRevisionAt            string           `json:"latest_revision_at,omitempty"`
+	CheckedRevisionCount        int              `json:"checked_revision_count,omitempty"`
+	PassedRevisionCount         int              `json:"passed_revision_count,omitempty"`
+	FailedRevisionCount         int              `json:"failed_revision_count,omitempty"`
+	FailedRevisions             []int            `json:"failed_revisions,omitempty"`
+	FailureCode                 string           `json:"failure_code,omitempty"`
+	FailureCodes                []string         `json:"failure_codes,omitempty"`
+	RecommendedActions          []string         `json:"recommended_action_codes,omitempty"`
+	RevisionResults             []RevisionResult `json:"revision_results,omitempty"`
+	Issues                      []Issue          `json:"issues,omitempty"`
+	Checks                      []Check          `json:"checks,omitempty"`
+	NotificationSent            bool             `json:"notification_sent"`
+	StartedAt                   time.Time        `json:"-"`
+	CompletedAt                 time.Time        `json:"-"`
 }
 
 const (
 	VerifyFailureNoRevisionsFound  = "no_revisions_found"
 	VerifyFailureIntegrityFailed   = "integrity_check_failed"
 	VerifyFailureResultMissing     = "integrity_result_missing"
+	VerifyFailureIncomplete        = "verify_incomplete"
+	VerifyFailurePrivilege         = "verify_privilege_required"
 	VerifyFailureAccessFailed      = "verify_access_failed"
 	VerifyFailureListingFailed     = "verify_listing_failed"
 	verifyActionRunBackup          = "run_backup"
@@ -83,6 +91,15 @@ func NewFailureReport(checkType, label, target, mode, message string, checkedAt 
 		Checks: []Check{
 			{Name: "Health", Result: "fail", Message: normaliseSentence(message)},
 		},
+	}
+}
+
+func (r *Report) setVerificationDepth(chunks bool) {
+	if r.CheckType == "verify" {
+		r.VerificationDepth = "references"
+		if chunks {
+			r.VerificationDepth = "chunks"
+		}
 	}
 }
 
@@ -233,7 +250,7 @@ func SectionForCheck(name string) string {
 		return "Repository"
 	case "Revision count", "Latest revision", "Backup freshness":
 		return "Status"
-	case "Revisions checked", "Revisions passed", "Revisions failed", "Integrity check", "Last verify run":
+	case "Verification depth", "Verified chunks", "Revisions checked", "Revisions passed", "Revisions failed", "Integrity check", "Last verify run":
 		return "Verify"
 	}
 	if strings.HasPrefix(name, "Revision ") {
@@ -367,6 +384,20 @@ func jsonPayload(report *Report) map[string]any {
 	}
 	if report.CheckType == "verify" {
 		payload["failed_revision_count"] = report.FailedRevisionCount
+		payload["verification_scope"] = "visible_revisions"
+		payload["verification_depth"] = report.VerificationDepth
+		payload["verification_passed"] = report.VerificationPassed
+		payload["verification_started"] = report.VerificationStarted
+		if report.VerificationDepth == "chunks" && report.VerificationStarted {
+			payload["verified_chunks"] = report.VerifiedChunks
+			payload["verification_cache"] = "fresh"
+		}
+		if report.LastSuccessfulVerifyAt != "" {
+			payload["last_successful_verify_at"] = report.LastSuccessfulVerifyAt
+		}
+		if report.LastSuccessfulChunkVerifyAt != "" {
+			payload["last_successful_chunk_verify_at"] = report.LastSuccessfulChunkVerifyAt
+		}
 		failed := report.FailedRevisions
 		if failed == nil {
 			failed = []int{}
@@ -394,6 +425,10 @@ func verifyRecommendedActions(code string) []string {
 	case VerifyFailureIntegrityFailed:
 		return []string{verifyActionCheckStorageAccess, verifyActionRecheckRepository, verifyActionRerunVerify}
 	case VerifyFailureResultMissing:
+		return []string{verifyActionCheckStorageAccess, verifyActionRerunVerify}
+	case VerifyFailurePrivilege:
+		return []string{"use_sudo_for_local_repository"}
+	case VerifyFailureIncomplete:
 		return []string{verifyActionCheckStorageAccess, verifyActionRerunVerify}
 	case VerifyFailureAccessFailed:
 		return []string{verifyActionCheckStorageAccess, verifyActionRecheckRepository}

@@ -272,6 +272,7 @@ func (p *Planner) loadConfigWithOptions(plan *Plan, opts loadConfigOptions) (*co
 		cfg.StorageName = plan.TargetName()
 	}
 	plan.ApplyConfigIdentity(cfg)
+	plan.Paths.BackupTarget = cfg.Storage
 	plan.Paths.SecretsFile = secrets.GetSecretsFilePath(plan.Paths.SecretsDir, plan.Config.BackupLabel)
 
 	if err := cfg.ValidateRequired(plan.Request.DoBackup, plan.Request.DoPrune); err != nil {
@@ -284,6 +285,11 @@ func (p *Planner) loadConfigWithOptions(plan *Plan, opts loadConfigOptions) (*co
 	}
 	if opts.validateSemantics {
 		if err := cfg.ValidateTargetSemantics(); err != nil {
+			return nil, err
+		}
+	}
+	if plan.Request.DoPrune {
+		if err := cfg.ValidatePrunePolicy(); err != nil {
 			return nil, err
 		}
 	}
@@ -302,7 +308,7 @@ func (p *Planner) validateBackupFilesystem(plan *Plan) error {
 		return nil
 	}
 
-	if err := btrfs.CheckVolume(p.runner, p.meta.RootVolume, plan.Request.DryRun); err != nil {
+	if err := btrfs.CheckVolume(p.runner, filepath.Dir(plan.Paths.SnapshotTarget), plan.Request.DryRun); err != nil {
 		return err
 	}
 	if err := btrfs.CheckVolume(p.runner, plan.Paths.SnapshotSource, plan.Request.DryRun); err != nil {
@@ -315,6 +321,9 @@ func (p *Planner) validateBackupFilesystem(plan *Plan) error {
 func (p *Planner) loadSecrets(plan *Plan) (*secrets.Secrets, error) {
 	sec, err := secrets.LoadSecretsFile(plan.Paths.SecretsFile, plan.Config.StorageName)
 	if err != nil {
+		return nil, err
+	}
+	if err := duplicacy.NewStorageSpec(plan.Paths.BackupTarget).ValidateSecrets(sec); err != nil {
 		return nil, err
 	}
 	if err := sec.Validate(); err != nil {

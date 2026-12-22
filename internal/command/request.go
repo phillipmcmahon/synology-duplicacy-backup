@@ -2,6 +2,7 @@ package command
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/phillipmcmahon/synology-duplicacy-backup/internal/workflow"
@@ -183,11 +184,25 @@ func consumeSharedFlag(args []string, index *int, req *workflowcore.Request, opt
 }
 
 func consumeRequiredValue(args []string, index *int, flag string) (string, error) {
-	if *index+1 >= len(args) {
+	// Never swallow a switch such as --dry-run as a preceding flag's value.
+	// A leading hyphen on its own can still be part of a path or message.
+	if *index+1 >= len(args) || strings.TrimSpace(args[*index+1]) == "" || isKnownSwitch(args[*index+1]) {
 		return "", workflowcore.NewUsageRequestError("%s requires a value", flag)
 	}
 	*index++
 	return args[*index], nil
+}
+
+func isKnownSwitch(arg string) bool {
+	switch arg {
+	case "--attestations", "--check-only", "--chunks", "--config-dir", "--dry-run",
+		"--event", "--force", "--help", "--help-full", "--json-summary", "--keep",
+		"--limit", "--message", "--path", "--path-prefix", "--provider", "--revision",
+		"--secrets-dir", "--severity", "--storage", "--summary", "--verbose",
+		"--version", "-v", "--workspace", "--workspace-root", "--workspace-template", "--yes":
+		return true
+	}
+	return false
 }
 
 func parseSourcePositional(positional []string) (string, error) {
@@ -201,14 +216,12 @@ func parseSourcePositional(positional []string) (string, error) {
 }
 
 func parseNonNegativeInt(value string, flag string) (int, error) {
-	var parsed int
-	for _, ch := range value {
-		if ch < '0' || ch > '9' {
-			return 0, workflowcore.NewUsageRequestError("%s must be a non-negative integer", flag)
-		}
-		parsed = parsed*10 + int(ch-'0')
+	// Limit to the positive range of the native signed int, including ARMv7.
+	parsed, err := strconv.ParseUint(value, 10, strconv.IntSize-1)
+	if err != nil {
+		return 0, workflowcore.NewUsageRequestError("%s must be a non-negative integer", flag)
 	}
-	return parsed, nil
+	return int(parsed), nil
 }
 
 func parsePositiveInt(value string, flag string) (int, error) {

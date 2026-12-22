@@ -26,14 +26,20 @@ successfully; the command output tells you why.
 
 ## Scheduled Task Failed but Health Is Healthy
 
-This usually means the scheduler saw a command failure, while `health status`
-is reporting the current backup health state from the last known state file.
-Those are related signals, but they are not the same signal.
+`health status` reports visible revisions, freshness and local state for the
+selected label and storage. A scheduler can report a failed job while the
+last completed revision is still recent. Compare the command, target and
+timestamps in the task output with the matching runtime log.
 
-Check the scheduled task command, the selected `--storage`, and the captured
-standard output/error from the failed run. If the task was a maintenance
-command such as prune, cleanup, or update, it can fail even when the
-latest backup state is still healthy.
+Read the failed job's `--json-summary` output if available. An incomplete
+backup can create a revision while omitting inaccessible files. Check
+`skipped_files` and `skipped_directories`, inspect the source permissions
+and run a fresh backup before resuming retention. Files excluded by the
+configured filters do not count as access failures. A maintenance job can
+also fail with `failed_deletions` even if a subsequent health check passes.
+
+When chaining separate backup and prune jobs, require the backup to exit
+successfully before starting prune.
 
 See also:
 
@@ -45,13 +51,12 @@ See also:
 
 `Repository Access : Not initialized` means the selected storage value was
 reachable, but the repository does not yet exist there for that label and
-storage entry. This is different from `Invalid`, which means access is broken or the
-storage cannot be read correctly.
+storage entry. An `Invalid` result can also indicate a failed connection or
+unreadable storage.
 
-Confirm the storage name and full `storage` value in the label config. Do not
-expect `config validate` to initialise storage; it is read-only. Once the
-repository has been intentionally initialised, validation should move from `Not
-initialized` to `Valid`.
+Confirm the storage name and full `storage` value before initialising any
+repository. `config validate` only reads the repository. If an existing
+backup was expected, check the endpoint, bucket and prefix first.
 
 See also:
 
@@ -75,12 +80,10 @@ sudo duplicacy-backup health doctor --storage <storage> <label>
 sudo duplicacy-backup health verify --storage <storage> <label>
 ```
 
-This is different from `Invalid`: the repository may be healthy, but the
-readiness or integrity probe needs root access to inspect protected local
-metadata. Remote mounted filesystem repositories continue to validate and
-verify as the operator user because their authority boundary is the mount
-credentials and permissions. Object repositories are governed by their
-configured storage credentials.
+A repository configured as `location = "local"` may still be an S3 service.
+Use the object store's credentials and endpoint for that case. For a remote
+filesystem mount, check the operator's mount access. An access error from
+either backend does not by itself require `sudo`.
 
 See also:
 
@@ -89,19 +92,35 @@ See also:
 
 ## Health Verify Is Degraded or Unhealthy
 
-`health verify` uses health-specific exit codes: `0` for healthy, `1` for
-degraded, and `2` for unhealthy. An unhealthy result does not always mean a
-new backup just failed; it can also mean integrity, recency, or repository
-state no longer meets policy.
+Health commands return `0` for healthy, `1` for degraded and `2` for
+unhealthy. Inspect the overall result and `verification_passed` separately.
+The previous check may be overdue even when the current data check succeeds.
 
-Run a JSON summary when you need precise automation detail:
+For an object repository, substitute the storage name and label below.
+Use `sudo` from the operator account for a protected local filesystem.
 
 ```bash
-duplicacy-backup health verify --json-summary --storage <storage> <label>
+duplicacy-backup health verify --json-summary --storage onsite-minio homes
+duplicacy-backup health verify --chunks --json-summary --storage onsite-minio homes
 ```
 
-Look for `failure_code`, `failure_codes`, and `recommended_action_codes`, then
-follow the recommendation before changing retention or pruning policy.
+The first command checks references. A listed chunk can still fail when
+read. The second downloads and verifies chunk contents using a fresh cache.
+It can transfer a large volume of data, so schedule it when bandwidth and
+storage capacity allow.
+
+Check `verification_depth`, `verification_passed`, `failure_codes` and
+`recommended_action_codes`. Passing revision rows show which references
+were found. A non-zero native result or incomplete check still fails
+verification. Check `last_successful_chunk_verify_at` to see when a content
+check last succeeded.
+
+If a restore repeatedly stops on the same chunk, compare its ID and the
+request time with the proxy and storage logs. A successful HEAD or an HTTP
+200 response can precede an interrupted download. If the backend reports
+corrupt or missing blocks, preserve the source, other copies and logs.
+Pause retention and exclusive cleanup while investigating. Confirm recovery
+with a fresh content check and a restore drill into a separate workspace.
 
 See also:
 
@@ -139,6 +158,53 @@ See also:
 - [Configuration and secrets](configuration.md#secrets)
 - [Duplicacy storage backends](https://github.com/gilbertchen/duplicacy/wiki/Storage-Backends)
 
+## Prune Preview Fails or Shows Unexpected Counts
+
+Use the same label, storage and operator profile as the scheduled job.
+For example, inspect a local S3 repository with these commands.
+
+```bash
+duplicacy-backup config validate --storage onsite-minio homes
+duplicacy-backup prune --dry-run --verbose --storage onsite-minio homes
+```
+
+The preview reads storage and runs the native policy with `-dry-run`. Review
+`Preview Deletes` and `Preview Total Revs` together. With `-all`, revision 5
+under two snapshot IDs counts twice. A malformed inventory or a deletion
+absent from the inventory stops the operation. Check the storage scope and
+native output before considering a threshold override.
+
+A policy needs at least one `-keep <interval>:<age>` pair with a positive
+age. Put older age bands first. Keep wrapper options outside the policy.
+In particular, put `--dry-run` on the command line. For a separate
+`cleanup-storage --dry-run`, the wrapper only displays the planned commands.
+
+## Prune Removed Revisions but Space Has Not Returned
+
+Ordinary prune can mark chunks as fossils for a later run. A later backup
+may be needed before Duplicacy can safely reclaim them. Check that the jobs
+use the same profile and configured storage string. The collection records
+live under `state/fossils-<digest>/` in the profile. Preserve those files.
+The wrapper cannot reconstruct records lost by older disposable workspaces
+from the current job alone.
+
+Avoid substituting exclusive cleanup for routine retention. Exclusive
+maintenance requires a period with no other writers, including jobs on
+other machines or profiles.
+
+## A Job Reports a Lock or Snapshot Cleanup Failure
+
+Check for an active job and its diagnostic PID. A persistent `.guard` file
+is normal even after a clean exit. Do not delete it. The wrapper refuses
+to take over a PID directory when ownership is uncertain. Verify the
+process identity and review the operator profile's lock permissions before
+attempting recovery.
+
+If snapshot deletion fails, record the path in the error. Check that
+another source operation has finished and confirm the path and subvolume
+identity in DSM. A changed path or a failed subvolume deletion is left
+in place. Avoid recursive removal of the reported path.
+
 ## I Need To Restore Data
 
 The wrapper restores only into a separate drill workspace. It does not copy
@@ -161,7 +227,8 @@ repository restores normally run as the operator user and are governed by their
 configured credentials. Remote mounted filesystem restores also normally run as
 the operator user because access is governed by the mount permissions.
 
-Use `restore plan` when you want the explicit expert path and safe next-step commands:
+Use `restore plan` for the full and selective `duplicacy-backup restore run`
+commands. Each command includes the workspace and runs the permission checks.
 
 ```bash
 duplicacy-backup restore plan --storage <storage> <label>
@@ -192,11 +259,10 @@ Restore into the drill workspace only:
 
 ```bash
 # Use sudo for local filesystem repositories.
-duplicacy-backup restore run --storage <storage> --revision <id> --path <relative-path-or-pattern> --yes <label>
+duplicacy-backup restore run --storage offsite-storj --revision 2403 --path 'phillipmcmahon/code/*' homes
 ```
 
-Use a snapshot-relative file path for one file, or a Duplicacy pattern such as
-`phillipmcmahon/code/*` for a directory subtree. In `restore select`, use the
+Substitute your storage, revision, path and label. In `restore select`, use the
 arrow keys to move through the tree, `Right` and `Left` to expand and collapse
 directories, `Space` to toggle the current file or subtree, and `g` to
 generate the matching primitive `restore run` commands. Use `q` at prompts or
@@ -207,6 +273,36 @@ files, and reports progress.
 Do not restore directly over the live source path as the first step. Restore
 elsewhere, inspect the result, and copy back only the intended files or
 directories.
+
+### Restore reports “no entries matched”
+
+Inspect the selected revision with `restore select`. Use the exact spelling
+and case shown in the tree, starting at the snapshot root. Leave out the NAS
+volume and source folder. Quote the path or glob to prevent shell expansion.
+Use `--path 'docs/readme.md'` for a file or `--path 'docs/*'` for a subtree.
+
+The wrapper matches the entire path. `*` matches zero or more characters
+and `?` matches one. Both can match `/`. For a literal `*`, `?` or `\`,
+use `\*`, `\?` or `\\` in a single-quoted argument. Picker selections
+and `--path-prefix` use literal names. Duplicacy filter directives and
+`@file` count as literal text. The wrapper checks for matches after
+confirmation and stops before file transfer if any selection is unmatched.
+A successful `--dry-run` only confirms the command preview. Omitting `--path`
+selects the full revision. A blank path is rejected.
+
+### Restore reports “permission denied” inside a workspace
+
+Check that the operator can write to the workspace parent and traverse all
+its ancestors. Choose a fresh workspace for a new drill. To retry a partial
+restore, use a workspace prepared for the same repository and storage.
+Avoid recursive permission changes on the live source or shared folder.
+
+Use the wrapper command from `restore plan`. It reads the manifest with
+`duplicacy -no-script cat` and runs `duplicacy -no-script restore` with
+`-ignore-owner` and `-hash`. The wrapper creates directories with mode
+`0700` and keeps regular files at `0600` or `0700` for owner-executable
+files. These private modes allow inspection without relying on inherited
+DSM ACLs. The shared parent retains its permissions.
 
 See also:
 
@@ -245,6 +341,11 @@ Check the configured scope:
 - notifications from interactive TTY runs need `interactive = true`
 - success events are quiet unless explicitly enabled where supported
 
+Check that the webhook or `ntfy` URL accepts a direct POST with an HTTP 2xx
+response. The client rejects redirects. A URL that opens a login page or
+forwards to HTTPS in a browser needs the final delivery URL and any required
+token in the correct profile.
+
 If the scheduled command failed before notification config could be read, rely
 on Synology scheduled-task output or email as the fallback signal.
 
@@ -275,9 +376,12 @@ See also:
 
 ## Log File Permission Is Denied
 
-Runtime logs are written under
-`$HOME/.local/state/duplicacy-backup/logs` by default. A log permission error
-usually means the current user cannot write to their own state directory or an
+Look for `duplicacy-backup.<label>.<storage>-YYYYMMDD.log` under
+`$HOME/.local/state/duplicacy-backup/logs` by default. Check `XDG_STATE_HOME`
+if the scheduler uses another profile location. Each job's retention applies
+to its label and storage. Older shared daily files remain separate.
+
+A log permission error usually means the current user cannot write to their own state directory or an
 explicit log path has been configured with restrictive permissions.
 
 Use `sudo` only for commands that need root-level OS operations. Scheduled

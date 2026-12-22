@@ -46,6 +46,13 @@ func buildRuntimeNotificationPayload(rt Env, plan *Plan, report *RunReport, err 
 		"code":    report.ExitCode,
 		"message": OperatorMessage(err),
 	}
+	if report.SkippedFiles > 0 || report.SkippedDirectories > 0 {
+		details["skipped_files"] = report.SkippedFiles
+		details["skipped_directories"] = report.SkippedDirectories
+	}
+	if report.FailedDeletions > 0 {
+		details["failed_deletions"] = report.FailedDeletions
+	}
 	if report.DurationSecond > 0 {
 		details["duration_seconds"] = report.DurationSecond
 	}

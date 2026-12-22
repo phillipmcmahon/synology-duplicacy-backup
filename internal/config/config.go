@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -503,7 +504,7 @@ func (c *Config) ValidateRequired(doBackup, doPrune bool) error {
 	if doBackup && c.Threads == 0 {
 		missing = append(missing, "common.threads or storage.<name>.threads")
 	}
-	if doPrune && c.Prune == "" {
+	if doPrune && strings.TrimSpace(c.Prune) == "" {
 		missing = append(missing, "common.prune or storage.<name>.prune")
 	}
 
@@ -596,11 +597,15 @@ func (c *Config) ValidateThreads() error {
 // ValidatePrunePolicy checks the configured prune policy has a supported,
 // syntactically valid shape before it is passed to Duplicacy.
 func (c *Config) ValidatePrunePolicy() error {
-	if strings.TrimSpace(c.Prune) == "" {
+	if c.Prune == "" {
 		return nil
+	}
+	if strings.TrimSpace(c.Prune) == "" {
+		return apperrors.NewConfigError("prune", fmt.Errorf("prune policy must not be blank"))
 	}
 
 	tokens := strings.Fields(c.Prune)
+	var previousAge uint64
 	for i := 0; i < len(tokens); i++ {
 		token := tokens[i]
 		switch token {
@@ -610,8 +615,18 @@ func (c *Config) ValidatePrunePolicy() error {
 			}
 			value := tokens[i+1]
 			if !pruneKeepValuePattern.MatchString(value) {
-				return apperrors.NewConfigError("prune", fmt.Errorf("prune policy keep value %q must use <age>:<count> format", value))
+				return apperrors.NewConfigError("prune", fmt.Errorf("prune policy keep value %q must use <interval>:<age> format", value))
 			}
+			intervalText, ageText, _ := strings.Cut(value, ":")
+			_, intervalErr := strconv.ParseUint(intervalText, 10, 31)
+			age, ageErr := strconv.ParseUint(ageText, 10, 31)
+			if intervalErr != nil || ageErr != nil || age == 0 {
+				return apperrors.NewConfigError("prune", fmt.Errorf("prune keep value %q is out of range", value))
+			}
+			if previousAge != 0 && age >= previousAge {
+				return apperrors.NewConfigError("prune", fmt.Errorf("retention ages must be in decreasing order"))
+			}
+			previousAge = age
 			i++
 		case "-all", "-exclusive", "-exhaustive":
 			continue
@@ -622,7 +637,9 @@ func (c *Config) ValidatePrunePolicy() error {
 			return apperrors.NewConfigError("prune", fmt.Errorf("prune policy contains unexpected bare value %q", token))
 		}
 	}
-
+	if previousAge == 0 {
+		return apperrors.NewConfigError("prune", fmt.Errorf("prune policy must include at least one -keep schedule"))
+	}
 	return nil
 }
 

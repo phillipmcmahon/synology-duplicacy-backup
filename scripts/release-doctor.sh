@@ -132,11 +132,11 @@ trap cleanup EXIT INT TERM
 gh issue view "$ISSUE" --repo "$REPO" --json number,state,title,comments >"$issue_json"
 
 jq -e --arg tag "$TAG" '
-  .comments[].body
-  | contains($tag + " release closure complete.")
+  .state == "CLOSED" and any(.comments[]?.body;
+    contains($tag + " release closure complete.")
     and contains("NAS mirror:")
-    and contains("Full release verification:")
-' "$issue_json" >/dev/null || fail "release issue #$ISSUE does not contain closure evidence for $TAG"
+    and contains("Full release verification:"))
+' "$issue_json" >/dev/null || fail "release issue #$ISSUE is open or lacks closure evidence for $TAG"
 
 sh "$BOARD_AUDIT_SCRIPT"
 

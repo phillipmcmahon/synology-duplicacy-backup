@@ -1,11 +1,12 @@
 package restorepicker
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
 
-func TestCompileSelectionFullRootUsesFullRestoreCommand(t *testing.T) {
+func TestCompileSelectionAllVisibleRowsStaySelective(t *testing.T) {
 	root := BuildTree([]string{
 		"docs/readme.md",
 		"music/live/song.flac",
@@ -20,17 +21,8 @@ func TestCompileSelectionFullRootUsesFullRestoreCommand(t *testing.T) {
 		Workspace:  "/volume1/restore-drills/homes-onsite-usb",
 	})
 
-	if !preview.FullRestore {
-		t.Fatalf("FullRestore = false, want true")
-	}
-	if len(preview.RestorePaths) != 1 || preview.RestorePaths[0] != "" {
-		t.Fatalf("RestorePaths = %#v, want full revision marker", preview.RestorePaths)
-	}
-	if len(preview.Commands) != 1 {
-		t.Fatalf("len(Commands) = %d, want 1", len(preview.Commands))
-	}
-	if strings.Contains(preview.Commands[0], "--path") {
-		t.Fatalf("full restore command should not include --path: %s", preview.Commands[0])
+	if preview.FullRestore || len(preview.Commands) != 2 || strings.Join(preview.RestorePaths, ",") != "docs/*,music/*" {
+		t.Fatalf("all visible roots broadened: %#v", preview)
 	}
 }
 
@@ -215,5 +207,45 @@ func TestCompileSelectionEscapesShellArgumentsAndAddsComplexSelectionNote(t *tes
 	}
 	if !strings.Contains(preview.Commands[0], "'home'\\''s'") {
 		t.Fatalf("command did not escape source quote: %s", preview.Commands[0])
+	}
+}
+
+func TestScopeRoundTrip(t *testing.T) {
+	for _, name := range []string{"Band?", "A Band With Spaces", "Álbum*", "(Live) [Vol. 1] + $^", " leading and trailing ", "literal\\*?", "e:album"} {
+		value := LiteralPath(name)
+		file := ParseScope(value)
+		if file.Kind != File || file.Path != name || !regexp.MustCompile(file.Pattern).MatchString(name) || regexp.MustCompile(file.Pattern).MatchString(name+"x") {
+			t.Fatalf("file=%+v", file)
+		}
+		scope := ParseScope(value + "/*")
+		if scope.Kind != Subtree || scope.Path != name+"/" || !regexp.MustCompile(scope.Pattern).MatchString(name+"/A/B") || regexp.MustCompile(scope.Pattern).MatchString("BandX/A/B") {
+			t.Fatalf("scope=%+v", scope)
+		}
+	}
+	if ParseScope("").Kind != Revision || ParseScope("Band?/*").Kind != Glob || !regexp.MustCompile(ParseScope("Band?/*").Pattern).MatchString("BandX/1") {
+		t.Fatal("glob or full revision changed")
+	}
+}
+
+func TestManifestRowsAndDeferredPreview(t *testing.T) {
+	paths, err := FilterPaths([]string{"Band?/Empty/", "Band?/Link", "Band?/Disk/song*", "Other/sibling"}, "Band?")
+	if err != nil || len(paths) != 3 {
+		t.Fatal(paths, err)
+	}
+	root := BuildTree(paths)
+	opts := AppOptions{Links: map[string]bool{"Band?/Link": true, "Outside": true}, Primitive: PrimitiveOptions{RootPath: "Band?", RootIsDir: true, DeferCommands: true}}
+	_ = NewApp(root, opts)
+	band := root.index["Band?"]
+	if !strings.Contains(nodeLabel(band.index["Link"]), "symbolic link") || !strings.Contains(nodeLabel(band.index["Empty"]), "empty directory") {
+		t.Fatal("entry kinds lost")
+	}
+	ToggleSelection(root)
+	preview := CompileSelection(root, opts.Primitive)
+	if len(preview.Commands) != 0 || strings.Join(preview.RestorePaths, ",") != "Band\\?/*" || !strings.Contains(formatPrimitivePreview(preview), "Band\\?/*") {
+		t.Fatalf("preview=%+v", preview)
+	}
+	file := CompileSelection(root, PrimitiveOptions{RootPath: "Band?/Disk/song*"})
+	if strings.Join(file.RestorePaths, ",") != "Band\\?/Disk/song\\*" {
+		t.Fatalf("file=%+v", file)
 	}
 }

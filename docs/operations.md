@@ -63,9 +63,17 @@ sudo ./install.sh --no-activate
 # Use custom install locations
 sudo ./install.sh --install-root /volume1/tools/duplicacy-backup --bin-dir /usr/local/bin
 
-# Keep only the 3 newest installed binaries
+# Keep the 3 most recent installs for this architecture
 sudo ./install.sh --keep 3
 ```
+
+Staging with `--no-activate` leaves both links and the active binary
+unchanged. The installer refuses a staged build with the same filename
+as the active version. Use a different version name to test another build.
+
+`--keep` counts the newly installed binary. A staged install also preserves
+the active binary if it falls outside the retention window. Binaries for
+other architectures are left alone.
 
 ### Upgrade and rollback
 
@@ -91,17 +99,29 @@ Inspect retained rollback candidates before changing anything:
 /usr/local/bin/duplicacy-backup rollback --check-only
 ```
 
-To undo the last managed update, activate the newest previous retained version:
+By default, rollback selects the highest retained semantic version below the
+active version. It skips newer staged releases, symlinks, empty or
+non-executable files, and filenames for other architectures. If no earlier
+version qualifies, the command stops without changing the installation.
+
+The stable command must point to `current` and `current` must point to the
+versioned binary. A direct link to a versioned binary cannot be switched by
+updating `current`. Run the packaged installer again to repair the layout.
+
+To activate the selected earlier version, run
 
 ```bash
 sudo /usr/local/bin/duplicacy-backup rollback --yes
 ```
 
-Use an explicit retained version when incident response calls for a specific
-retained version:
+Use `--version` to select a specific retained build. An explicit selection
+can activate a newer staged build. Rollback checks the stable command
+after changing `current`. Confirm the resulting version before resuming
+scheduled backups.
 
 ```bash
 sudo /usr/local/bin/duplicacy-backup rollback --version v5.1.1 --yes
+/usr/local/bin/duplicacy-backup --version
 ```
 
 ### Update trust model
@@ -235,8 +255,26 @@ Example scheduled backup:
 sudo -n /usr/local/bin/duplicacy-backup backup --storage onsite-usb homes
 ```
 
-Example scheduled health check for an object or remote mounted filesystem
-repository:
+`health verify` checks that listed revisions reference existing chunks.
+Use `health verify --chunks` to also download and check chunk contents.
+Allow for the potential cost of reading the entire repository and choose
+a suitable maintenance window.
+
+```bash
+sudo -n /usr/local/bin/duplicacy-backup health verify --chunks --storage onsite-usb homes
+```
+
+Health checks return `2` for an unhealthy result or a failure before the
+check can run. With `--json-summary`, read the report from stdout and keep
+stderr for diagnostics. A failed S3 check can indicate a storage access
+problem even when the storage is configured as `location = "local"`.
+Only a protected local filesystem repository requires `sudo` for the check.
+
+Use the final provider URL for webhook and ntfy delivery. A redirect
+counts as a failed notification, including a redirect to a login page.
+Use `notify test --dry-run` to inspect the destination before sending.
+
+Example scheduled health check for object storage or a remote mount
 
 ```bash
 /usr/local/bin/duplicacy-backup health verify --json-summary --storage offsite-storj homes

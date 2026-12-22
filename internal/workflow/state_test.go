@@ -3,6 +3,7 @@ package workflow
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -99,7 +100,7 @@ func TestSaveRunStateRestoresSudoOperatorOwnership(t *testing.T) {
 	if len(calls) != 2 {
 		t.Fatalf("profileChown calls = %v, want state dir and state file", calls)
 	}
-	if calls[0] != filepath.Base(meta.StateDir) || calls[1] != "homes.onsite-usb.json" {
+	if calls[0] != filepath.Base(meta.StateDir) || !strings.HasPrefix(calls[1], ".homes.onsite-usb.json.") {
 		t.Fatalf("profileChown calls = %v", calls)
 	}
 }
@@ -146,5 +147,70 @@ func TestMutateRunStateLoadsMutatesAndSaves(t *testing.T) {
 	}
 	if loaded.LastSuccessfulOperation != "Backup" || loaded.LastDoctorAt != "2026-04-20T12:00:00Z" {
 		t.Fatalf("loaded = %+v", loaded)
+	}
+}
+
+func TestConcurrentStateUpdates(t *testing.T) {
+	meta := MetadataForLogDir("tool", "", "", t.TempDir())
+	meta.StateDir = t.TempDir()
+	now := time.Now()
+	events := make(chan error, 3)
+	go func() { events <- UpdateHealthCheckState(meta, "homes", "s3", "chunks_success", now) }()
+	go func() { events <- UpdateHealthCheckState(meta, "homes", "s3", "doctor", now) }()
+	go func() {
+		events <- mutateRunState(meta, "homes", "s3", func(s *RunState) error {
+			s.LastSuccessfulBackupRevision = 30
+			return nil
+		})
+	}()
+	for range 3 {
+		if err := <-events; err != nil {
+			t.Fatal(err)
+		}
+	}
+	later := now.Add(time.Hour)
+	if err := UpdateHealthCheckState(meta, "homes", "s3", "verify_success", later); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateHealthCheckState(meta, "homes", "s3", "verify", later.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	state, err := loadRunState(meta, "homes", "s3")
+	if err != nil || state.LastSuccessfulBackupRevision != 30 || state.LastDoctorAt == "" || state.LastSuccessfulChunkVerifyAt != formatReportTime(now) || state.LastSuccessfulVerifyAt != formatReportTime(later) || state.LastVerifyAt != formatReportTime(later.Add(time.Hour)) {
+		t.Fatalf("state %+v: %v", state, err)
+	}
+}
+
+func TestInterruptedStateWritePreservesOldJSON(t *testing.T) {
+	meta := MetadataForLogDir("tool", "", "", t.TempDir())
+	meta.StateDir = t.TempDir()
+	if err := saveRunState(meta, "homes", "s3", &RunState{LastRunResult: "success"}); err != nil {
+		t.Fatal(err)
+	}
+	orig := profileChown
+	t.Cleanup(func() { profileChown = orig })
+	meta.HasProfileOwner = true
+	profileChown = func(path string, _, _ int) error {
+		if path != meta.StateDir {
+			return os.ErrPermission
+		}
+		return nil
+	}
+	if err := saveRunState(meta, "homes", "s3", &RunState{LastRunResult: "failed"}); err == nil {
+		t.Fatal("expected failed temporary file ownership")
+	}
+	state, err := loadRunState(meta, "homes", "s3")
+	if err != nil || state.LastRunResult != "success" {
+		t.Fatalf("%+v %v", state, err)
+	}
+	entries, err := os.ReadDir(meta.StateDir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("residual temp files: %v %v", entries, err)
+	}
+	if err := os.Mkdir(stateFilePath(meta, "homes", "s3")+".guard", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateHealthCheckState(meta, "homes", "s3", "verify", time.Now()); err == nil {
+		t.Fatal("must not write without state lock")
 	}
 }

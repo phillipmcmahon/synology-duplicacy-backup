@@ -52,7 +52,7 @@ storage = "/backups/homes"
 			t.Fatalf("output missing %q:\n%s", token, out)
 		}
 	}
-	if len(mock.Invocations) != 1 || strings.Join(mock.Invocations[0].Args, " ") != "list" {
+	if len(mock.Invocations) != 1 || strings.Join(mock.Invocations[0].Args, " ") != "-no-script list" {
 		t.Fatalf("invocations = %#v", mock.Invocations)
 	}
 }
@@ -65,7 +65,7 @@ func TestHandleRestoreCommand_RunPreparesExplicitWorkspace(t *testing.T) {
 	meta := MetadataForLogDir("duplicacy-backup", "1.0.0", "now", t.TempDir())
 	writeTargetTestConfig(t, configDir, "homes", "onsite-usb", buildTargetConfig("homes", "onsite-usb", locationLocal, sourcePath, storage, 4, "-keep 0:365"))
 
-	mock := execpkg.NewMockRunner(execpkg.MockResult{Stdout: "Restored docs/readme.md\n"})
+	mock := newRestoreJobRunner(restoreManifestResult(t), execpkg.MockResult{Stdout: "Restored docs/readme.md\n"})
 	oldRunner := newRestoreCommandRunner
 	newRestoreCommandRunner = func() execpkg.Runner { return mock }
 	defer func() { newRestoreCommandRunner = oldRunner }()
@@ -106,9 +106,7 @@ func TestHandleRestoreCommand_RunPreparesExplicitWorkspace(t *testing.T) {
 	if _, ok := prefs[0]["keys"].(map[string]any); ok {
 		t.Fatalf("local restore run should not write storage keys: %#v", prefs[0])
 	}
-	if len(mock.Invocations) != 1 || mock.Invocations[0].Dir != workspace || strings.Join(mock.Invocations[0].Args, " ") != "restore -r 2403 -stats -ignore-owner -- docs/readme.md" {
-		t.Fatalf("invocations = %#v", mock.Invocations)
-	}
+	assertRestoreJob(t, mock, workspace, nil, `docs/readme\.md`)
 }
 
 func TestHandleRestoreCommand_RunSudoOperatorRepairsWorkspaceOwnership(t *testing.T) {
@@ -148,7 +146,7 @@ func TestHandleRestoreCommand_RunSudoOperatorRepairsWorkspaceOwnership(t *testin
 	}
 	t.Cleanup(func() { profileChown = oldChown })
 
-	mock := execpkg.NewMockRunner(execpkg.MockResult{Stdout: "Restored docs/readme.md\n"})
+	mock := newRestoreJobRunner(restoreManifestResult(t), execpkg.MockResult{Stdout: "Restored docs/readme.md\n"})
 	oldRunner := newRestoreCommandRunner
 	newRestoreCommandRunner = func() execpkg.Runner { return mock }
 	t.Cleanup(func() { newRestoreCommandRunner = oldRunner })
@@ -162,6 +160,7 @@ func TestHandleRestoreCommand_RunSudoOperatorRepairsWorkspaceOwnership(t *testin
 	}
 	wantPaths := map[string]bool{
 		workspace: false,
+		filepath.Join(workspace, "docs", "readme.md"):         false,
 		filepath.Join(workspace, ".duplicacy", "preferences"): false,
 	}
 	for _, call := range calls {
@@ -177,6 +176,7 @@ func TestHandleRestoreCommand_RunSudoOperatorRepairsWorkspaceOwnership(t *testin
 			t.Fatalf("ownership repair did not include %s; calls = %#v", path, calls)
 		}
 	}
+	assertRestoreJob(t, mock, workspace, nil, `docs/readme\.md`)
 }
 
 type recordingRestoreProgress struct {
@@ -225,7 +225,7 @@ func TestHandleRestoreCommand_RunEmitsProgress(t *testing.T) {
 	meta := MetadataForLogDir("duplicacy-backup", "1.0.0", "now", t.TempDir())
 	writeTargetTestConfig(t, configDir, "homes", "onsite-usb", buildTargetConfig("homes", "onsite-usb", locationLocal, sourcePath, storage, 4, "-keep 0:365"))
 
-	mock := execpkg.NewMockRunner(execpkg.MockResult{Stdout: "Restored docs/readme.md\n"})
+	mock := newRestoreJobRunner(restoreManifestResult(t), execpkg.MockResult{Stdout: "Restored docs/readme.md\n"})
 	oldRunner := newRestoreCommandRunner
 	newRestoreCommandRunner = func() execpkg.Runner { return mock }
 	defer func() { newRestoreCommandRunner = oldRunner }()
@@ -249,6 +249,7 @@ func TestHandleRestoreCommand_RunEmitsProgress(t *testing.T) {
 			t.Fatalf("progress missing %q in %#v", token, progress.events)
 		}
 	}
+	assertRestoreJob(t, mock, workspace, nil, `docs/readme\.md`)
 }
 
 func TestHandleRestoreCommand_RunReportsInterruptedRestore(t *testing.T) {
@@ -259,7 +260,7 @@ func TestHandleRestoreCommand_RunReportsInterruptedRestore(t *testing.T) {
 	meta := MetadataForLogDir("duplicacy-backup", "1.0.0", "now", t.TempDir())
 	writeTargetTestConfig(t, configDir, "homes", "onsite-usb", buildTargetConfig("homes", "onsite-usb", locationLocal, sourcePath, storage, 4, "-keep 0:365"))
 
-	mock := execpkg.NewMockRunner(execpkg.MockResult{
+	mock := newRestoreJobRunner(restoreManifestResult(t), execpkg.MockResult{
 		Stdout: "Restoring /workspace to revision 2403\nDownloaded chunk 1 size 123\n",
 		Err:    context.Canceled,
 	})
@@ -287,9 +288,7 @@ func TestHandleRestoreCommand_RunReportsInterruptedRestore(t *testing.T) {
 	if !slices.Contains(progress.events, "complete:false") {
 		t.Fatalf("progress events = %#v, want failed completion", progress.events)
 	}
-	if len(mock.Invocations) != 1 || mock.Invocations[0].Ctx == nil {
-		t.Fatalf("invocations = %#v, want one context-aware restore invocation", mock.Invocations)
-	}
+	assertRestoreJob(t, mock, workspace, nil, `docs/readme\.md`)
 }
 
 func TestHandleRestoreCommand_RunRemoteLoadsSecretsWithoutPrintingValues(t *testing.T) {
@@ -300,7 +299,7 @@ func TestHandleRestoreCommand_RunRemoteLoadsSecretsWithoutPrintingValues(t *test
 	writeTargetTestConfig(t, configDir, "homes", "offsite-storj", remoteTargetConfig("homes", "/volume1/homes", "s3://bucket/homes", 4, "-keep 0:365"))
 	writeTargetTestSecrets(t, secretsDir, "homes", "offsite-storj")
 
-	mock := execpkg.NewMockRunner(execpkg.MockResult{Stdout: "Restored full revision\n"})
+	mock := newRestoreJobRunner(restoreManifestResult(t), execpkg.MockResult{Stdout: "Restored full revision\n"})
 	oldRunner := newRestoreCommandRunner
 	newRestoreCommandRunner = func() execpkg.Runner { return mock }
 	defer func() { newRestoreCommandRunner = oldRunner }()
@@ -320,6 +319,7 @@ func TestHandleRestoreCommand_RunRemoteLoadsSecretsWithoutPrintingValues(t *test
 	if !strings.Contains(string(body), `"s3_id"`) || !strings.Contains(string(body), `"s3_secret"`) {
 		t.Fatalf("preferences missing required storage keys:\n%s", body)
 	}
+	assertRestoreJob(t, mock, workspace, nil, "")
 }
 
 func TestHandleRestoreCommand_RunRejectsUnsafeWorkspaces(t *testing.T) {
@@ -398,7 +398,7 @@ func TestHandleRestoreCommand_RevisionsListsVisibleRevisionsReadOnly(t *testing.
 			t.Fatalf("output missing %q:\n%s", token, out)
 		}
 	}
-	if len(mock.Invocations) != 1 || mock.Invocations[0].Cmd != "duplicacy" || strings.Join(mock.Invocations[0].Args, " ") != "list" {
+	if len(mock.Invocations) != 1 || mock.Invocations[0].Cmd != "duplicacy" || strings.Join(mock.Invocations[0].Args, " ") != "-no-script list" {
 		t.Fatalf("invocations = %#v", mock.Invocations)
 	}
 }
@@ -423,16 +423,13 @@ func TestHandleRestoreCommand_RunRestoresOnlyIntoPreparedWorkspace(t *testing.T)
 	sourcePath := filepath.Join(t.TempDir(), "source", "homes")
 	storage := filepath.Join(t.TempDir(), "backups", "homes")
 	workspace := filepath.Join(t.TempDir(), "restore-workspace")
-	if err := os.MkdirAll(filepath.Join(workspace, ".duplicacy"), 0770); err != nil {
-		t.Fatalf("MkdirAll() error = %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(workspace, ".duplicacy", "preferences"), []byte("[]\n"), 0660); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
+	if err := writeRestoreWorkspacePreferences(workspace, storage, nil); err != nil {
+		t.Fatalf("writeRestoreWorkspacePreferences() error = %v", err)
 	}
 	meta := MetadataForLogDir("duplicacy-backup", "1.0.0", "now", t.TempDir())
 	writeTargetTestConfig(t, configDir, "homes", "onsite-usb", buildTargetConfig("homes", "onsite-usb", locationLocal, sourcePath, storage, 4, "-keep 0:365"))
 
-	mock := execpkg.NewMockRunner(execpkg.MockResult{Stdout: "Restored docs/readme.md\n"})
+	mock := newRestoreJobRunner(restoreManifestResult(t), execpkg.MockResult{Stdout: "Restored docs/readme.md\n"})
 	oldRunner := newRestoreCommandRunner
 	newRestoreCommandRunner = func() execpkg.Runner { return mock }
 	defer func() { newRestoreCommandRunner = oldRunner }()
@@ -453,9 +450,7 @@ func TestHandleRestoreCommand_RunRestoresOnlyIntoPreparedWorkspace(t *testing.T)
 			t.Fatalf("output missing %q:\n%s", token, out)
 		}
 	}
-	if len(mock.Invocations) != 1 || mock.Invocations[0].Dir != workspace || strings.Join(mock.Invocations[0].Args, " ") != "restore -r 2403 -stats -ignore-owner -- docs/readme.md" {
-		t.Fatalf("invocations = %#v", mock.Invocations)
-	}
+	assertRestoreJob(t, mock, workspace, nil, `docs/readme\.md`)
 }
 
 func TestHandleRestoreCommand_RunDerivesWorkspaceFromRevision(t *testing.T) {
@@ -469,8 +464,9 @@ func TestHandleRestoreCommand_RunDerivesWorkspaceFromRevision(t *testing.T) {
 	meta := MetadataForLogDir("duplicacy-backup", "1.0.0", "now", t.TempDir())
 	writeTargetTestConfig(t, configDir, "homes", "onsite-usb", buildTargetConfig("homes", "onsite-usb", locationLocal, sourcePath, storage, 4, "-keep 0:365"))
 
-	mock := execpkg.NewMockRunner(
+	mock := newRestoreJobRunner(
 		execpkg.MockResult{Stdout: "Snapshot data revision 2403 created at 2026-04-24 07:00\n"},
+		restoreManifestResult(t),
 		execpkg.MockResult{Stdout: "Restored docs/readme.md\n"},
 	)
 	oldRunner := newRestoreCommandRunner
@@ -495,12 +491,7 @@ func TestHandleRestoreCommand_RunDerivesWorkspaceFromRevision(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(wantWorkspace, ".duplicacy", "preferences")); err != nil {
 		t.Fatalf("preferences not written: %v", err)
 	}
-	if len(mock.Invocations) != 2 ||
-		strings.Join(mock.Invocations[0].Args, " ") != "list" ||
-		strings.Join(mock.Invocations[1].Args, " ") != "restore -r 2403 -stats -ignore-owner -- docs/readme.md" ||
-		mock.Invocations[1].Dir != wantWorkspace {
-		t.Fatalf("invocations = %#v", mock.Invocations)
-	}
+	assertRestoreJob(t, mock, wantWorkspace, []string{"-no-script list"}, `docs/readme\.md`)
 }
 
 func TestHandleRestoreCommand_RunUsesConfiguredWorkspaceTemplate(t *testing.T) {
@@ -513,8 +504,9 @@ func TestHandleRestoreCommand_RunUsesConfiguredWorkspaceTemplate(t *testing.T) {
 	restoreSection := fmt.Sprintf("[restore]\nworkspace_root = %q\nworkspace_template = \"{label}-{storage}-rev{revision}-{snapshot_timestamp}\"\n", root)
 	writeTargetTestConfig(t, configDir, "homes", "onsite-usb", buildTargetConfig("homes", "onsite-usb", locationLocal, sourcePath, storage, 4, "-keep 0:365", restoreSection))
 
-	mock := execpkg.NewMockRunner(
+	mock := newRestoreJobRunner(
 		execpkg.MockResult{Stdout: "Snapshot data revision 2403 created at 2026-04-24 07:00\n"},
+		restoreManifestResult(t),
 		execpkg.MockResult{Stdout: "Restored docs/readme.md\n"},
 	)
 	oldRunner := newRestoreCommandRunner
@@ -529,9 +521,7 @@ func TestHandleRestoreCommand_RunUsesConfiguredWorkspaceTemplate(t *testing.T) {
 	if !strings.Contains(out, wantWorkspace) {
 		t.Fatalf("output missing configured workspace %q:\n%s", wantWorkspace, out)
 	}
-	if len(mock.Invocations) != 2 || mock.Invocations[1].Dir != wantWorkspace {
-		t.Fatalf("invocations = %#v", mock.Invocations)
-	}
+	assertRestoreJob(t, mock, wantWorkspace, []string{"-no-script list"}, `docs/readme\.md`)
 }
 
 func TestHandleRestoreCommand_RunCLIWorkspaceTemplateOverridesConfig(t *testing.T) {
@@ -544,8 +534,9 @@ func TestHandleRestoreCommand_RunCLIWorkspaceTemplateOverridesConfig(t *testing.
 	restoreSection := fmt.Sprintf("[restore]\nworkspace_root = %q\nworkspace_template = \"config-{label}-{storage}-{revision}\"\n", root)
 	writeTargetTestConfig(t, configDir, "homes", "onsite-usb", buildTargetConfig("homes", "onsite-usb", locationLocal, sourcePath, storage, 4, "-keep 0:365", restoreSection))
 
-	mock := execpkg.NewMockRunner(
+	mock := newRestoreJobRunner(
 		execpkg.MockResult{Stdout: "Snapshot data revision 2403 created at 2026-04-24 07:00\n"},
+		restoreManifestResult(t),
 		execpkg.MockResult{Stdout: "Restored docs/readme.md\n"},
 	)
 	oldRunner := newRestoreCommandRunner
@@ -560,9 +551,7 @@ func TestHandleRestoreCommand_RunCLIWorkspaceTemplateOverridesConfig(t *testing.
 	if !strings.Contains(out, wantWorkspace) || strings.Contains(out, "config-homes-onsite-usb-2403") {
 		t.Fatalf("output should use CLI workspace template over config:\n%s", out)
 	}
-	if len(mock.Invocations) != 2 || mock.Invocations[1].Dir != wantWorkspace {
-		t.Fatalf("invocations = %#v", mock.Invocations)
-	}
+	assertRestoreJob(t, mock, wantWorkspace, []string{"-no-script list"}, `docs/readme\.md`)
 }
 
 func TestHandleRestoreCommand_RunPreservesExistingWorkspaceRootPermissions(t *testing.T) {
@@ -574,8 +563,9 @@ func TestHandleRestoreCommand_RunPreservesExistingWorkspaceRootPermissions(t *te
 	meta := MetadataForLogDir("duplicacy-backup", "1.0.0", "now", t.TempDir())
 	writeTargetTestConfig(t, configDir, "homes", "onsite-usb", buildTargetConfig("homes", "onsite-usb", locationLocal, sourcePath, storage, 4, "-keep 0:365"))
 
-	mock := execpkg.NewMockRunner(
+	mock := newRestoreJobRunner(
 		execpkg.MockResult{Stdout: "Snapshot data revision 2403 created at 2026-04-24 07:00\n"},
+		restoreManifestResult(t),
 		execpkg.MockResult{Stdout: "Restored docs/readme.md\n"},
 	)
 	oldRunner := newRestoreCommandRunner
@@ -600,4 +590,5 @@ func TestHandleRestoreCommand_RunPreservesExistingWorkspaceRootPermissions(t *te
 	if got := workspaceInfo.Mode().Perm(); got != 0700 {
 		t.Fatalf("workspace mode = %v, want 0700", got)
 	}
+	assertRestoreJob(t, mock, wantWorkspace, []string{"-no-script list"}, `docs/readme\.md`)
 }

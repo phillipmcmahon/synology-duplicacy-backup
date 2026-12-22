@@ -1,8 +1,10 @@
 package workflow
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/signal"
 	"regexp"
 	"strconv"
 	"time"
@@ -17,13 +19,16 @@ import (
 var backupRevisionExtractPattern = regexp.MustCompile(`(?i)revision\s+(\d+)\s+completed`)
 
 type Executor struct {
-	meta   Metadata
-	rt     Env
-	log    *logger.Logger
-	runner execpkg.Runner
-	plan   *Plan
-	view   *Presenter
-	cmds   RuntimeCommandPresenter
+	ctx           context.Context
+	ownedSnapshot *os.File
+	ownedWorkRoot *os.File
+	meta          Metadata
+	rt            Env
+	log           *logger.Logger
+	runner        execpkg.Runner
+	plan          *Plan
+	view          *Presenter
+	cmds          RuntimeCommandPresenter
 
 	sourceLock         *lock.Lock
 	targetLock         *lock.Lock
@@ -47,6 +52,7 @@ func NewExecutor(meta Metadata, rt Env, log *logger.Logger, runner execpkg.Runne
 		sourceLock = rt.NewSourceLock(meta.LockParent, plan.Config.BackupLabel)
 	}
 	return &Executor{
+		ctx:        context.Background(),
 		meta:       meta,
 		rt:         rt,
 		log:        log,
@@ -61,9 +67,13 @@ func NewExecutor(meta Metadata, rt Env, log *logger.Logger, runner execpkg.Runne
 	}
 }
 
-func (e *Executor) Run() int {
-	e.installSignalHandler()
-	defer e.cleanup()
+func (e *Executor) Run() (code int) {
+	stop := func() {}
+	defer func() {
+		defer stop()
+		e.cleanup()
+		code = e.exitCode
+	}()
 
 	e.log.CleanupOldLogs(e.plan.Config.LogRetentionDays, e.plan.Request.DryRun)
 	if err := e.confirmSafetyRails(); err != nil {
@@ -71,6 +81,9 @@ func (e *Executor) Run() int {
 		e.fail(err)
 		return e.exitCode
 	}
+
+	// The main goroutine owns the job. A signal only cancels its child commands.
+	stop = e.installSignalHandler()
 
 	if err := e.acquireTargetLock(); err != nil {
 		e.view.PrintPreRunFailurePlan(e.plan)
@@ -84,12 +97,13 @@ func (e *Executor) Run() int {
 		e.view.PrintSummary(e.plan)
 	}
 
-	if err := e.execute(); err != nil {
+	err := e.execute()
+	if e.ctx.Err() != nil {
+		e.fail(NewMessageError("Run interrupted by signal"))
+	} else if err != nil {
 		e.fail(err)
-		return e.exitCode
 	}
-
-	return 0
+	return e.exitCode
 }
 
 func (e *Executor) startVisibleRun() {
@@ -100,16 +114,25 @@ func (e *Executor) startVisibleRun() {
 	}
 }
 
-func (e *Executor) installSignalHandler() {
-	sigChan := make(chan os.Signal, 1)
-	e.rt.SignalNotify(sigChan, SignalSet()...)
+func (e *Executor) installSignalHandler() func() {
+	ctx, cancel := context.WithCancel(context.Background())
+	e.ctx = ctx
+	signals := make(chan os.Signal, 1)
+	e.rt.SignalNotify(signals, SignalSet()...)
+	done := make(chan struct{})
 	go func() {
-		sig := <-sigChan
-		e.log.Warn("%s", statusLinef("Run interrupted by signal %v; starting cleanup", sig))
-		e.exitCode = 1
-		e.cleanup()
-		os.Exit(1)
+		defer close(done)
+		select {
+		case <-signals:
+			cancel()
+		case <-ctx.Done():
+		}
 	}()
+	return func() {
+		signal.Stop(signals)
+		cancel()
+		<-done
+	}
 }
 
 func (e *Executor) acquireTargetLock() error {
@@ -209,9 +232,18 @@ func (e *Executor) prepareDuplicacySetup() error {
 				e.log.DryRun("%s", e.cmds.SnapshotCreate())
 				return nil
 			}
-			if err := btrfs.CreateSnapshot(e.runner, e.plan.Paths.SnapshotSource, e.plan.Paths.SnapshotTarget, false); err != nil {
+			target := e.plan.Paths.SnapshotTarget
+			if _, err := os.Lstat(target); !os.IsNotExist(err) {
+				return NewMessageError("Refusing to create a snapshot at an existing or inaccessible path %s", target)
+			}
+			if err := btrfs.CreateSnapshotContext(e.ctx, e.runner, e.plan.Paths.SnapshotSource, target, false); err != nil {
 				return err
 			}
+			snapshot, err := openOwnedDirectory(target)
+			if err != nil {
+				return err
+			}
+			e.ownedSnapshot = snapshot
 			e.log.PrintLine("Snapshot", e.plan.Paths.SnapshotTarget)
 			return nil
 		}); err != nil {
@@ -219,18 +251,31 @@ func (e *Executor) prepareDuplicacySetup() error {
 		}
 	}
 
-	dup := duplicacy.NewSetup(e.plan.Paths.WorkRoot, e.plan.Paths.RepositoryPath, e.plan.Paths.BackupTarget, e.plan.Request.DryRun, e.runner)
+	// A policy preview needs real, private preferences to query storage.
+	simulation := e.plan.Request.DryRun && !e.plan.Request.DoPrune
+	if !simulation {
+		if err := os.Mkdir(e.plan.Paths.WorkRoot, 0700); err != nil {
+			return fmt.Errorf("create private work directory: %w", err)
+		}
+		work, err := openOwnedDirectory(e.plan.Paths.WorkRoot)
+		if err != nil {
+			return err
+		}
+		e.ownedWorkRoot = work
+	}
+	dup := duplicacy.NewSetup(e.plan.Paths.WorkRoot, e.plan.Paths.RepositoryPath, e.plan.Paths.BackupTarget, simulation, e.runner)
+	dup.Context = e.ctx
 	if err := dup.CreateDirs(); err != nil {
 		return err
 	}
-	if e.plan.Request.DryRun {
+	if simulation {
 		e.log.DryRun("%s", e.cmds.WorkDirCreate())
 	}
 
 	if err := dup.WritePreferences(e.plan.Secrets); err != nil {
 		return err
 	}
-	if e.plan.Request.DryRun {
+	if simulation {
 		e.log.DryRun("%s", e.cmds.PreferencesWrite())
 	}
 
@@ -238,7 +283,7 @@ func (e *Executor) prepareDuplicacySetup() error {
 		if err := dup.WriteFilters(e.plan.Config.Filter); err != nil {
 			return err
 		}
-		if e.plan.Request.DryRun {
+		if simulation {
 			e.log.DryRun("%s", e.cmds.FiltersWrite())
 		}
 		if e.plan.Request.Verbose {
@@ -251,7 +296,7 @@ func (e *Executor) prepareDuplicacySetup() error {
 	if err := dup.SetPermissions(); err != nil {
 		return err
 	}
-	if e.plan.Request.DryRun {
+	if simulation {
 		e.log.DryRun("%s", e.cmds.WorkDirDirPerms())
 		e.log.DryRun("%s", e.cmds.WorkDirFilePerms())
 	}
@@ -277,7 +322,7 @@ func (e *Executor) runBackupPhase() error {
 	stdout, stderr, err := e.dup.RunBackup(e.plan.Config.Threads)
 	stopBackup()
 	e.view.PrintBackupResult(stdout, stderr, err != nil)
-	if err != nil {
+	if err := e.commandOutcome(stdout, stderr, err); err != nil {
 		return err
 	}
 	if match := backupRevisionExtractPattern.FindStringSubmatch(stdout); len(match) > 1 {
@@ -307,7 +352,7 @@ func (e *Executor) Report() *RunReport {
 
 func (e *Executor) withSourceLock(fn func() error) error {
 	if e.sourceLock == nil {
-		return fn()
+		return NewMessageError("Cannot manage a snapshot without a source lock")
 	}
 	if err := e.sourceLock.Acquire(); err != nil {
 		return err
@@ -318,4 +363,21 @@ func (e *Executor) withSourceLock(fn func() error) error {
 
 func targetRepositoryLockKey(label, target string) string {
 	return fmt.Sprintf("%s-%s", label, target)
+}
+
+func (e *Executor) commandOutcome(stdout, stderr string, err error) error {
+	w := duplicacy.ParseWarnings(stdout, stderr)
+	e.report.SkippedFiles += w.SkippedFiles
+	e.report.SkippedDirectories += w.SkippedDirectories
+	e.report.FailedDeletions += w.FailedDeletions
+	if err != nil {
+		return err
+	}
+	if w.SkippedFiles > 0 || w.SkippedDirectories > 0 {
+		return NewMessageError("Incomplete backup due to access errors. Skipped files: %d, skipped directories: %d", w.SkippedFiles, w.SkippedDirectories)
+	}
+	if w.FailedDeletions > 0 {
+		return NewMessageError("Incomplete maintenance. Failed deletions: %d", w.FailedDeletions)
+	}
+	return nil
 }

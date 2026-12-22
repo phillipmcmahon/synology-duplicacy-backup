@@ -26,7 +26,7 @@ func newPhaseExecutor(t *testing.T, plan *Plan, runner *execpkg.MockRunner) (*Ex
 	rt.NewLock = func(_, label string) *lock.Lock { return lock.New(t.TempDir(), label) }
 	rt.NewSourceLock = func(_, label string) *lock.Lock { return lock.NewSource(t.TempDir(), label) }
 	executor := NewExecutor(MetadataForLogDir("duplicacy-backup", "1.0.0", "now", logDir), rt, log, runner, plan)
-	executor.dup = duplicacy.NewSetup(plan.Paths.WorkRoot, plan.Paths.RepositoryPath, plan.Paths.BackupTarget, plan.Request.DryRun, runner)
+	executor.dup = duplicacy.NewSetup(plan.Paths.WorkRoot, plan.Paths.RepositoryPath, plan.Paths.BackupTarget, plan.Request.DryRun && !plan.Request.DoPrune, runner)
 	return executor, logDir
 }
 
@@ -34,6 +34,7 @@ func TestPruneAndCleanupStoragePhases(t *testing.T) {
 	t.Run("prune dry-run", func(t *testing.T) {
 		plan := &Plan{
 			Request: PlanRequest{
+				DoPrune: true,
 				DryRun:  true,
 				Verbose: true,
 			},
@@ -49,13 +50,17 @@ func TestPruneAndCleanupStoragePhases(t *testing.T) {
 				BackupTarget:   "/backups/homes",
 			},
 		}
-		executor, logDir := newPhaseExecutor(t, plan, execpkg.NewMockRunner())
+		runner := previewRunner()
+		executor, logDir := newPhaseExecutor(t, plan, runner)
 		if err := executor.runPrunePhase(); err != nil {
 			t.Fatalf("runPrunePhase() error = %v", err)
 		}
 		executor.log.Close()
 		output := readSingleLogFile(t, logDir)
-		for _, token := range []string{"Phase: Prune", "Dry Run", "duplicacy list -files", "Prune phase completed (dry-run)"} {
+		if len(runner.Invocations) != 3 || executor.lastPrunePreview.DeleteCount != 1 || executor.lastPrunePreview.TotalRevisions != 2 {
+			t.Fatalf("invalid preview: %+v calls: %+v", executor.lastPrunePreview, runner.Invocations)
+		}
+		for _, token := range []string{"Phase: Prune", "Dry Run", "duplicacy -no-script list", "Prune phase completed (dry-run)"} {
 			if !strings.Contains(output, token) {
 				t.Fatalf("output missing %q:\n%s", token, output)
 			}
@@ -83,13 +88,13 @@ func TestPruneAndCleanupStoragePhases(t *testing.T) {
 		}
 		var revisionLines strings.Builder
 		for i := 1; i <= 20; i++ {
-			revisionLines.WriteString("Snapshot homes at revision ")
+			revisionLines.WriteString("Snapshot data revision ")
 			revisionLines.WriteString(strconv.Itoa(i))
-			revisionLines.WriteByte('\n')
+			revisionLines.WriteString(" created at 2026-12-01 12:00\n")
 		}
 		runner := execpkg.NewMockRunner(
 			execpkg.MockResult{},
-			execpkg.MockResult{Stdout: "Deleting snapshot at revision 1\n"},
+			execpkg.MockResult{Stdout: "Deleting snapshot data at revision 1\n"},
 			execpkg.MockResult{Stdout: revisionLines.String()},
 			execpkg.MockResult{Stdout: "prune complete\n"},
 		)
@@ -122,7 +127,7 @@ func TestPruneAndCleanupStoragePhases(t *testing.T) {
 		}
 		executor.log.Close()
 		output := readSingleLogFile(t, logDir)
-		for _, token := range []string{"Phase: Storage cleanup", "simulation-only", "repository chunks are not scanned", "duplicacy prune -exhaustive -exclusive", "Storage cleanup phase completed (dry-run)"} {
+		for _, token := range []string{"Phase: Storage cleanup", "simulation-only", "repository chunks are not scanned", "duplicacy -log prune -exhaustive -exclusive", "Storage cleanup phase completed (dry-run)"} {
 			if !strings.Contains(output, token) {
 				t.Fatalf("output missing %q:\n%s", token, output)
 			}
@@ -219,14 +224,16 @@ func TestCleanupHelpers(t *testing.T) {
 			},
 		}
 		executor, logDir := newPhaseExecutor(t, plan, execpkg.NewMockRunner(execpkg.MockResult{}))
+		executor.ownedSnapshot = mustOpenDir(t, snapshotTarget)
+		executor.ownedWorkRoot = mustOpenDir(t, workRoot)
 		if !executor.cleanupHasDetails() {
 			t.Fatal("cleanupHasDetails() = false, want true")
 		}
 		executor.cleanupSnapshot()
 		executor.cleanupWorkRoot()
 		executor.log.Close()
-		if _, err := os.Stat(snapshotTarget); !os.IsNotExist(err) {
-			t.Fatalf("snapshotTarget should be removed, err = %v", err)
+		if _, err := os.Stat(snapshotTarget); err != nil {
+			t.Fatalf("mocked subvolume deletion must not cause recursive fallback, err = %v", err)
 		}
 		if _, err := os.Stat(workRoot); !os.IsNotExist(err) {
 			t.Fatalf("workRoot should be removed, err = %v", err)
@@ -304,7 +311,8 @@ func TestPrepareDuplicacySetupAndRunBackup(t *testing.T) {
 	})
 
 	t.Run("prepare setup success", func(t *testing.T) {
-		workRoot := t.TempDir()
+		workRoot := filepath.Join(t.TempDir(), "work")
+		snapshotTarget := filepath.Join(t.TempDir(), "snap")
 		plan := &Plan{
 			Request: PlanRequest{
 				Verbose:       true,
@@ -313,24 +321,27 @@ func TestPrepareDuplicacySetupAndRunBackup(t *testing.T) {
 			Paths: PlanPaths{
 				WorkRoot:       workRoot,
 				DuplicacyRoot:  filepath.Join(workRoot, "duplicacy"),
-				RepositoryPath: "/volume1/homes-snap",
+				RepositoryPath: snapshotTarget,
 				BackupTarget:   "/backups/homes",
 				SnapshotSource: "/volume1/homes",
-				SnapshotTarget: "/volume1/homes-snap",
+				SnapshotTarget: snapshotTarget,
 			},
 		}
 		runner := execpkg.NewMockRunner(execpkg.MockResult{})
 		executor, logDir := newPhaseExecutor(t, plan, runner)
+		executor.runner = &snapshotRunner{MockRunner: runner}
 		if err := executor.prepareDuplicacySetup(); err != nil {
 			t.Fatalf("prepareDuplicacySetup() error = %v", err)
 		}
+		defer executor.cleanupSnapshot()
+		defer executor.cleanupWorkRoot()
 		executor.log.Close()
 
 		if _, err := os.Stat(filepath.Join(workRoot, "duplicacy", ".duplicacy", "preferences")); err != nil {
 			t.Fatalf("preferences file missing: %v", err)
 		}
 		output := readSingleLogFile(t, logDir)
-		for _, token := range []string{"Snapshot", "/volume1/homes-snap", "Directory", filepath.Join(workRoot, "duplicacy")} {
+		for _, token := range []string{"Snapshot", snapshotTarget, "Directory", filepath.Join(workRoot, "duplicacy")} {
 			if !strings.Contains(output, token) {
 				t.Fatalf("output missing %q:\n%s", token, output)
 			}
@@ -359,7 +370,7 @@ func TestPrepareDuplicacySetupAndRunBackup(t *testing.T) {
 		}
 		executor.log.Close()
 		output := readSingleLogFile(t, logDir)
-		for _, token := range []string{"Dry Run", "duplicacy backup -stats -threads 4", "Backup phase completed (dry-run)"} {
+		for _, token := range []string{"Dry Run", "duplicacy -log backup -stats -threads 4", "Backup phase completed (dry-run)"} {
 			if !strings.Contains(output, token) {
 				t.Fatalf("output missing %q:\n%s", token, output)
 			}
@@ -379,7 +390,7 @@ func TestPrepareDuplicacySetupAndRunBackup(t *testing.T) {
 			},
 		}
 		runner := execpkg.NewMockRunner(execpkg.MockResult{
-			Stdout: "Backup for /volume1/homes-snap at revision 2361 completed\nFiles: 10 total, 42 bytes; 1 new, 10 bytes\nTotal running time: 00:00:03\n",
+			Stdout: "2026-12-22 12:15:30.456 INFO BACKUP_END Backup for /volume1/homes-snap at revision 2361 completed\n2026-12-22 12:15:30.457 INFO BACKUP_STATS Files: 10 total, 42 bytes; 1 new, 10 bytes\n2026-12-22 12:15:30.458 INFO BACKUP_STATS Total running time: 00:00:03\n",
 		})
 		executor, logDir := newPhaseExecutor(t, plan, runner)
 		executor.dup = duplicacy.NewSetup(workRoot, plan.Paths.RepositoryPath, plan.Paths.BackupTarget, false, runner)
@@ -433,7 +444,7 @@ func TestPrepareDuplicacySetupAndRunBackup(t *testing.T) {
 	})
 
 	t.Run("execute stops on storage cleanup error", func(t *testing.T) {
-		workRoot := t.TempDir()
+		workRoot := filepath.Join(t.TempDir(), "job")
 		plan := &Plan{
 			Request: PlanRequest{
 				NeedsDuplicacySetup: true,

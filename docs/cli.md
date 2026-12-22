@@ -98,9 +98,30 @@ delivery keeps the generic JSON payload for external receivers to render.
 | Command | Description |
 |---|---|
 | `restore select --storage <storage> [--workspace-root <path>] [--workspace-template <template>] [--path-prefix <path>] <label>` | Primary operator restore flow: choose a restore point, inspect it read-only, or browse revision paths in an interactive tree and confirm guided restore execution |
-| `restore plan --storage <storage> <label>` | Print a safe read-only restore drill plan for the selected label and storage |
+| `restore plan --storage <storage> <label>` | Show a read-only drill plan with full and selective `duplicacy-backup restore run` commands |
 | `restore list-revisions --storage <storage> [--limit <count>] <label>` | List visible revisions without executing a restore |
-| `restore run --storage <storage> --revision <id> [--path <relative-path-or-pattern>] [--workspace-root <path>] [--workspace-template <template>] [--workspace <path>] [--yes] <label>` | Prepare or reuse a drill workspace, restore only there, and never copy back to the live source |
+| `restore run --storage <storage> --revision <id> [--path <relative-path-or-glob>] [--workspace-root <path>] [--workspace-template <template>] [--workspace <path>] [--dry-run] [--yes] <label>` | Prepare or reuse a drill workspace, restore only there, and never copy back to the live source |
+
+### Choosing files with --path
+
+Omit `--path` to restore the full revision. For a selective restore, pass
+one snapshot-relative path or glob. Quote it so the shell passes spaces
+and wildcards unchanged. Matching covers the entire path and respects case.
+
+| Selection | What it restores |
+|---|---|
+| `--path 'docs/My Notes.pdf'` | One file at that exact path |
+| `--path 'docs/*'` | The directory and its contents, including nested files and empty directories |
+| `--path 'music/*/track-?.flac'` | Files such as `music/Artist/Album/track-1.flac` and `music/Artist/track-A.flac` |
+
+`*` matches zero or more characters. `?` matches one character. Both can
+match `/`. The wrapper treats Duplicacy filter directives such as `i:`,
+`e:`, `+` and `-` as literal text. `@file` names a path and never loads
+rules from a file. Use `restore select` to choose several paths.
+
+`--dry-run` previews the command without checking for matching entries.
+After confirmation, an unmatched selection fails before file transfer.
+The workspace's top-level `.duplicacy` directory is reserved for the wrapper.
 
 ## Update Command
 
@@ -113,7 +134,7 @@ delivery keeps the generic JSON payload for external receivers to render.
 | Command | Description |
 |---|---|
 | `rollback --check-only` | Inspect retained managed-install versions and the selected rollback version |
-| `rollback [--version <tag>] --yes` | Activate the newest previous retained version, or a specific retained version |
+| `rollback [--version <tag>] --yes` | Activate a validated, older retained stable version for the installed architecture |
 
 ## Health Commands
 
@@ -121,7 +142,18 @@ delivery keeps the generic JSON payload for external receivers to render.
 |---|---|
 | `health status --storage <storage> <label>` | Fast read-only health summary for operators and schedulers. Use sudo for local filesystem repositories |
 | `health doctor --storage <storage> <label>` | Read-only environment and storage diagnostic pass. Use sudo for local filesystem repositories |
-| `health verify --storage <storage> <label>` | Read-only integrity check across revisions found for the current label. Use sudo for local filesystem repositories |
+| `health verify --storage <storage> <label>` | Check that visible revisions reference existing chunks. Use sudo for protected local filesystem repositories |
+| `health verify --chunks --storage <storage> <label>` | Read and verify referenced chunk contents with a fresh cache for this run. This can read the entire retained history |
+
+Check `verification_depth` (`references` or `chunks`), `verification_scope`
+and `verification_passed` in `--json-summary`. A preflight failure retains the
+requested depth with `verification_started=false` and no cache claim. A non-zero native check exit
+fails verification even if every revision reference passed. `verified_chunks`
+and `verification_cache` apply to deep checks. A failed attempt leaves the
+last successful verification times intact. `last_successful_chunk_verify_at`
+records the last successful deep check. `last_verify_run_at` is the previously
+recorded attempt. Overall health can still be degraded for a separate issue
+such as backup age. A real restore tests the download and filesystem path.
 
 ## Environment Variables
 
@@ -198,22 +230,42 @@ duplicacy-backup notify test update --provider ntfy --dry-run
   `cleanup-storage` mutation against root-protected local filesystem
   repositories. Remote mounted filesystem repositories are governed by mount
   permissions; object repositories are governed by storage credentials.
-- `prune --dry-run` is repository-derived and reads revision metadata.
+- `prune --dry-run` reads a native dry-run plan and matches proposed
+  deletions to the revision inventory by snapshot ID and revision. Missing or
+  inconsistent evidence blocks the run. An explicit `--force` overrides the
+  configured deletion thresholds. Do not run exclusive maintenance with
+  another client active.
 - `cleanup-storage --dry-run` is simulation-only and does not scan repository
   chunks.
 - Root-required commands should normally be invoked with `sudo` from the
   operator account. Profile-using commands started from a direct root shell are
   rejected unless explicit profile roots are supplied with `--config-dir`,
   `--secrets-dir` for label/storage commands, and `XDG_STATE_HOME`.
-- `restore plan` is read-only. It resolves the selected storage and prints
-  Duplicacy commands for a separate drill workspace; it does not create
-  directories, write preferences, run `duplicacy restore`, or copy data back.
+- `restore plan` is read-only. It shows workspace setup and listing commands.
+  The **Full Restore** and **Selective Restore** examples use the wrapper
+  so that each drill includes the directory and permission checks. Replace the
+  placeholders and check the destination before running either command.
+  Both include `--yes` and skip the confirmation prompt.
 - `restore list-revisions` is a read-only discovery command. It creates a
-  temporary Duplicacy workspace unless `--workspace` is supplied.
-- `restore run` prepares the drill workspace when needed, executes
-  `duplicacy restore -ignore-owner` only inside that workspace, and never
-  copies data back. Stored UID/GID metadata is intentionally not replayed into
-  the drill workspace so non-root restores remain inspectable by the operator.
+  temporary Duplicacy workspace unless `--workspace` is supplied. Reused
+  preferences must identify the requested storage, snapshot and workspace.
+- Omitting `--path` deliberately requests a full revision in `restore run`.
+  Supplying an empty or whitespace-only value fails. `--path` accepts a
+  quoted pattern and `--path-prefix` in the picker selects a literal subtree.
+  The manifest includes empty directories and symbolic links. See the
+  [restore guide](restore-drills.md) for escaping literal wildcards.
+- `restore run` and confirmed `restore select` jobs read the revision manifest
+  once with `duplicacy -no-script cat -r N`. The wrapper prepares the selected
+  directories and their parents. It runs `duplicacy -no-script restore` with
+  `-ignore-owner` and `-hash` inside the workspace. Duplicacy compares existing
+  files by content and skips archived ownership. The wrapper keeps restored
+  directories at `0700` and regular files at `0600`, or `0700` if the archived
+  owner execute bit was set. The drill preserves access for inspection without
+  recreating DSM ACLs. Confirmed retries secure the job and its
+  `.duplicacy` folder at `0700` and the validated preferences file at
+  `0600` without rewriting the credentials. The wrapper disables native
+  hooks for the manifest and restore steps. Copy-back is manual. Review
+  [link handling and destination permissions](restore-drills.md#copy-back-deliberately).
   If `--workspace` is omitted, the workspace is derived from the restore job:
   `/volume1/restore-drills/<label>-<storage>-<restore-point-timestamp>-rev<id>`.
   Use `--workspace-root` to choose the parent folder while keeping a derived
@@ -223,8 +275,7 @@ duplicacy-backup notify test update --provider ntfy --dry-run
   operator-managed, which is the recommended pattern for Synology shared-folder
   visibility. Use `--workspace` only when you want an exact workspace path; it
   cannot be combined with `--workspace-root` or `--workspace-template`.
-  Use a file path for one file or a Duplicacy pattern such as `docs/*` for a
-  subtree. During execution, restore progress is printed to stderr while the
+  During execution, restore progress is printed to stderr while the
   final report remains on stdout. Successful restores show a compact Duplicacy
   summary instead of every downloaded chunk or file; failed restores keep
   Duplicacy diagnostic lines when emitted, or an explicit no-diagnostics
@@ -236,7 +287,7 @@ duplicacy-backup notify test update --provider ntfy --dry-run
   selective restore. At the restore-point prompt, enter the displayed choice
   number, or type a revision ID with `r<id>` or `rev <id>`. For restore
   actions, it previews the explicit commands, asks for confirmation, and
-  delegates each selected path or pattern to `restore run`. The picker uses an
+  delegates each selected path or glob to `restore run`. The picker uses an
   interactive tree: use the arrow keys to move, `Right` to expand, `Left` to
   collapse, `Space` to select or clear the current file or subtree, `Tab` to
   inspect the primitive detail pane, `g` to continue, and `q` to cancel. The

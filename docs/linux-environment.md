@@ -28,7 +28,12 @@ Use:
 
 Treat this as the standard Linux environment for the project.
 Dependabot monitors the Dockerfile so routine Go container image updates arrive
-as normal dependency PRs.
+as normal dependency PRs. The image and each GitHub Actions setup-go step
+use the Go 1.26 series declared by `go.mod`. Run
+`sh scripts/check-release-toolchain.sh` to check those three sources.
+When moving to a new Go series, update them together with the release
+playbook and test baseline. Release preparation also checks the actual
+container toolchain and records its patch version in the draft notes.
 
 For normal release work, prefer:
 

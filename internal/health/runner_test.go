@@ -332,7 +332,6 @@ func TestHealthRunner_VerifyUnhealthyWhenStorageTooOld(t *testing.T) {
 
 	runner := execpkg.NewMockRunner(
 		execpkg.MockResult{Stdout: "Snapshot homes revision 8 created at 2026-04-10 12:00\n"},
-		execpkg.MockResult{},
 		execpkg.MockResult{Stdout: "2026-04-10 12:10:00.000 INFO SNAPSHOT_CHECK All chunks referenced by snapshot homes at revision 8 exist\n"},
 	)
 	report, code := NewHealthRunner(meta, rt, log, runner).Run(&Request{
@@ -558,7 +557,6 @@ func TestHealthRunner_VerifyHealthyWhenAllVisibleRevisionsValidate(t *testing.T)
 
 	runner := execpkg.NewMockRunner(
 		execpkg.MockResult{Stdout: "Snapshot homes revision 8 created at 2026-04-10 17:30\nSnapshot homes revision 7 created at 2026-04-10 16:30\n"},
-		execpkg.MockResult{},
 		execpkg.MockResult{Stdout: "2026-04-10 20:00:00.000 INFO SNAPSHOT_CHECK All chunks referenced by snapshot homes at revision 8 exist\n2026-04-10 20:00:01.000 INFO SNAPSHOT_CHECK All chunks referenced by snapshot homes at revision 7 exist\n"},
 	)
 
@@ -610,7 +608,6 @@ func TestHealthRunner_VerifySkipsBtrfsReadinessChecks(t *testing.T) {
 
 	runner := execpkg.NewMockRunner(
 		execpkg.MockResult{Stdout: "Snapshot homes revision 8 created at 2026-04-10 17:30\n"},
-		execpkg.MockResult{},
 		execpkg.MockResult{Stdout: "2026-04-10 20:00:00.000 INFO SNAPSHOT_CHECK All chunks referenced by snapshot homes at revision 8 exist\n"},
 	)
 
@@ -786,7 +783,6 @@ func TestHealthRunner_VerifyUnhealthyWhenResultsDoNotCoverAllVisibleRevisions(t 
 
 	runner := execpkg.NewMockRunner(
 		execpkg.MockResult{Stdout: "Snapshot homes revision 8 created at 2026-04-10 17:30\nSnapshot homes revision 7 created at 2026-04-10 16:30\n"},
-		execpkg.MockResult{},
 		execpkg.MockResult{Stdout: "2026-04-10 20:00:00.000 INFO SNAPSHOT_CHECK All chunks referenced by snapshot homes at revision 8 exist\n"},
 	)
 
@@ -854,7 +850,6 @@ func TestHealthRunner_VerifyMixedFailedAndMissingResultsShapeJSONAndOutput(t *te
 
 		runner := execpkg.NewMockRunner(
 			execpkg.MockResult{Stdout: "Snapshot homes revision 10 created at 2026-04-10 17:45\nSnapshot homes revision 9 created at 2026-04-10 17:15\nSnapshot homes revision 8 created at 2026-04-10 16:45\n"},
-			execpkg.MockResult{},
 			execpkg.MockResult{Stdout: "2026-04-10 20:00:00.000 INFO SNAPSHOT_CHECK All chunks referenced by snapshot homes at revision 10 exist\n2026-04-10 20:00:01.000 WARN SNAPSHOT_CHECK Some chunks referenced by snapshot homes at revision 9 are missing\n"},
 		)
 
@@ -977,7 +972,6 @@ func TestHealthRunner_VerifyFailureSummaryIsOperatorFriendly(t *testing.T) {
 
 		runner := execpkg.NewMockRunner(
 			execpkg.MockResult{Stdout: "Snapshot homes revision 8 created at 2026-04-10 17:30\nSnapshot homes revision 7 created at 2026-04-10 16:30\n"},
-			execpkg.MockResult{},
 			execpkg.MockResult{Stdout: "2026-04-10 20:00:00.000 WARN SNAPSHOT_CHECK Some chunks referenced by snapshot homes at revision 8 are missing\n2026-04-10 20:00:01.000 WARN SNAPSHOT_CHECK Some chunks referenced by snapshot homes at revision 7 are missing\n"},
 		)
 
@@ -1024,7 +1018,6 @@ func TestHealthRunner_VerifyCheckFailureBeforeAttributionSetsAccessCodes(t *test
 
 	runner := execpkg.NewMockRunner(
 		execpkg.MockResult{Stdout: "Snapshot homes revision 8 created at 2026-04-10 17:30\n"},
-		execpkg.MockResult{},
 		execpkg.MockResult{Stdout: "fatal failure\n", Err: errors.New("check failed")},
 	)
 
@@ -1119,7 +1112,7 @@ func TestHealthRunner_VerifyListingFailureSetsListingCodesAndZeroCounts(t *testi
 	}
 }
 
-func TestHealthRunner_VerifyRepositoryAccessFailureRemainsDistinctFromIntegrityFailure(t *testing.T) {
+func TestHealthRunner_VerifyReusesSuccessfulRevisionListing(t *testing.T) {
 	now := time.Date(2026, 4, 10, 20, 0, 0, 0, time.UTC)
 	meta := workflow.MetadataForLogDir("duplicacy-backup", "2.1.3", "now", t.TempDir())
 	meta.StateDir = t.TempDir()
@@ -1141,7 +1134,7 @@ func TestHealthRunner_VerifyRepositoryAccessFailureRemainsDistinctFromIntegrityF
 
 		runner := execpkg.NewMockRunner(
 			execpkg.MockResult{Stdout: "Snapshot homes revision 8 created at 2026-04-10 17:30\n"},
-			execpkg.MockResult{Err: errors.New("repository invalid")},
+
 			execpkg.MockResult{Stdout: "2026-04-10 20:00:00.000 INFO SNAPSHOT_CHECK All chunks referenced by snapshot homes at revision 8 exist\n"},
 		)
 
@@ -1151,10 +1144,10 @@ func TestHealthRunner_VerifyRepositoryAccessFailureRemainsDistinctFromIntegrityF
 			Source:          "homes",
 			ConfigDir:       configDir,
 		})
-		if code != 2 || report.Status != "unhealthy" {
+		if code == 2 || len(runner.Invocations) != 2 || !report.VerificationPassed {
 			t.Fatalf("code = %d, report = %+v", code, report)
 		}
-		if !reflect.DeepEqual(report.FailureCodes, []string{verifyFailureAccessFailed}) {
+		if len(report.FailureCodes) != 0 {
 			t.Fatalf("FailureCodes = %#v, want [%q]", report.FailureCodes, verifyFailureAccessFailed)
 		}
 		if report.PassedRevisionCount != 1 || report.FailedRevisionCount != 0 {
@@ -1162,10 +1155,10 @@ func TestHealthRunner_VerifyRepositoryAccessFailureRemainsDistinctFromIntegrityF
 		}
 	})
 
-	if !strings.Contains(stderr, "Repository Access") || !strings.Contains(stderr, "Repository is not ready") {
+	if !strings.Contains(stderr, "Repository Access") || !strings.Contains(stderr, "Validated by revision listing") {
 		t.Fatalf("stderr = %q", stderr)
 	}
-	if !strings.Contains(stderr, "Integrity Check") || !strings.Contains(stderr, "All revisions validated") {
+	if !strings.Contains(stderr, "Integrity Check") || !strings.Contains(stderr, "All listed revisions reference existing chunks") {
 		t.Fatalf("stderr = %q", stderr)
 	}
 }
@@ -1203,8 +1196,8 @@ func TestHealthRunner_VerifyLocalRepositoryRequiresSudoBeforeIntegrityCheck(t *t
 		if code != 2 || report.Status != "unhealthy" {
 			t.Fatalf("code = %d, report = %+v", code, report)
 		}
-		if !reflect.DeepEqual(report.FailureCodes, []string{verifyFailureAccessFailed}) {
-			t.Fatalf("FailureCodes = %#v, want [%q]", report.FailureCodes, verifyFailureAccessFailed)
+		if !reflect.DeepEqual(report.FailureCodes, []string{VerifyFailurePrivilege}) {
+			t.Fatalf("FailureCodes = %#v, want [%q]", report.FailureCodes, VerifyFailurePrivilege)
 		}
 		if report.CheckedRevisionCount != 0 || report.PassedRevisionCount != 0 || report.FailedRevisionCount != 0 {
 			t.Fatalf("report = %+v", report)
@@ -1344,7 +1337,6 @@ func TestHealthRunner_VerifyMissingResultsAreShownPerRevision(t *testing.T) {
 
 		runner := execpkg.NewMockRunner(
 			execpkg.MockResult{Stdout: "Snapshot homes revision 8 created at 2026-04-10 17:30\nSnapshot homes revision 7 created at 2026-04-10 16:30\n"},
-			execpkg.MockResult{},
 			execpkg.MockResult{Stdout: "2026-04-10 20:00:00.000 INFO SNAPSHOT_CHECK All chunks referenced by snapshot homes at revision 8 exist\n"},
 		)
 
@@ -1403,7 +1395,6 @@ func TestHealthRunner_VerifyOutputUsesAlignedFooter(t *testing.T) {
 
 		runner := execpkg.NewMockRunner(
 			execpkg.MockResult{Stdout: "Snapshot homes revision 2338 created at 2026-04-10 18:59\nSnapshot homes revision 2337 created at 2026-04-10 18:30\n"},
-			execpkg.MockResult{},
 			execpkg.MockResult{Stdout: "2026-04-10 20:22:24.000 INFO SNAPSHOT_CHECK All chunks referenced by snapshot homes at revision 2338 exist\n2026-04-10 20:22:24.000 INFO SNAPSHOT_CHECK All chunks referenced by snapshot homes at revision 2337 exist\n"},
 		)
 		report, code := NewHealthRunner(meta, rt, log, runner).Run(&Request{
@@ -1428,7 +1419,7 @@ func TestHealthRunner_VerifyOutputUsesAlignedFooter(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "Status") ||
 		!strings.Contains(stderr, "Checking stored revisions") ||
-		!strings.Contains(stderr, "Validating repository access") ||
+
 		!strings.Contains(stderr, "Checking revision integrity for this backup (2 total)") {
 		t.Fatalf("stderr = %q", stderr)
 	}
@@ -1594,7 +1585,6 @@ func TestHealthRunner_VerboseOutputStaysStructured(t *testing.T) {
 
 		runner := execpkg.NewMockRunner(
 			execpkg.MockResult{Stdout: "Snapshot homes revision 2338 created at 2026-04-10 18:59\nSnapshot homes revision 2337 created at 2026-04-10 18:30\n"},
-			execpkg.MockResult{},
 			execpkg.MockResult{Stdout: "2026-04-10 20:22:24.000 INFO SNAPSHOT_CHECK All chunks referenced by snapshot homes at revision 2338 exist\n2026-04-10 20:22:24.000 INFO SNAPSHOT_CHECK All chunks referenced by snapshot homes at revision 2337 exist\n"},
 		)
 		report, code := NewHealthRunner(meta, rt, log, runner).Run(&Request{

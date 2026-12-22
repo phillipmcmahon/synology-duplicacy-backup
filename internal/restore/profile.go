@@ -5,7 +5,7 @@ import (
 	"os"
 )
 
-var profileChown = os.Chown
+var profileChown = os.Lchown
 
 func ChownProfilePath(meta Metadata, path string) error {
 	if !meta.HasProfileOwner {

@@ -13,18 +13,23 @@ func (e *Executor) runPrunePhase() error {
 
 	if e.plan.Request.DryRun {
 		e.log.DryRun("%s", e.cmds.ValidateRepo())
-	} else {
-		if err := e.dup.ValidateRepo(); err != nil {
-			stopInspecting()
-			return err
-		}
-		if e.plan.Request.Verbose {
-			e.log.PrintLine("Repository", "Validated")
-		}
+		e.log.DryRun("%s", e.cmds.PrunePreview())
+	}
+	if err := e.dup.ValidateRepo(); err != nil {
+		stopInspecting()
+		return err
+	}
+	if e.plan.Request.Verbose {
+		e.log.PrintLine("Repository", "Validated")
 	}
 
-	if e.plan.Request.DryRun {
-		e.log.DryRun("%s", e.cmds.PrunePreview())
+	collections, err := e.loadPruneCollections()
+	if err != nil {
+		stopInspecting()
+		return err
+	}
+	if collections != nil {
+		defer collections.guard.Close()
 	}
 	preview, err := e.dup.SafePrunePreview(e.plan.Config.PruneArgs, e.plan.Config.SafePruneMinTotalForPercent)
 	stopInspecting()
@@ -32,6 +37,10 @@ func (e *Executor) runPrunePhase() error {
 		return err
 	}
 	e.lastPrunePreview = preview
+	e.report.PreviewDeletes = &preview.DeleteCount
+	if !preview.RevisionCountFailed {
+		e.report.PreviewTotalRevisions = &preview.TotalRevisions
+	}
 
 	e.logPrunePreviewOutput(preview)
 	if err := e.enforcePrunePreview(preview); err != nil {
@@ -39,14 +48,13 @@ func (e *Executor) runPrunePhase() error {
 	}
 
 	if e.plan.Request.DryRun {
-		e.log.DryRun("%s", e.cmds.PolicyPrune())
 		e.log.Info("%s", statusLinef("Prune phase completed (dry-run)"))
 	} else {
 		stopApplying := e.view.StartStatusActivity("Applying retention policy")
-		stdout, stderr, err := e.dup.RunPrune(e.plan.Config.PruneArgs)
+		stdout, stderr, err := e.applyPrune(collections)
 		stopApplying()
 		e.view.PrintCommandOutput(stdout, stderr, err != nil)
-		if err != nil {
+		if err := e.commandOutcome(stdout, stderr, err); err != nil {
 			return err
 		}
 		e.view.PrintDuration(start)
@@ -81,7 +89,7 @@ func (e *Executor) runCleanupStoragePhase() error {
 	stdout, stderr, err := e.dup.RunCleanupStorage()
 	stopScanning()
 	e.view.PrintCommandOutput(stdout, stderr, err != nil)
-	if err != nil {
+	if err := e.commandOutcome(stdout, stderr, err); err != nil {
 		return err
 	}
 	e.view.PrintDuration(start)
@@ -103,6 +111,9 @@ func (e *Executor) logPrunePreviewOutput(preview *duplicacy.PrunePreview) {
 }
 
 func (e *Executor) enforcePrunePreview(preview *duplicacy.PrunePreview) error {
+	if preview.RevisionCountFailed && e.plan.Request.DryRun {
+		return NewMessageError("Cannot preview prune because the revision count failed")
+	}
 	if preview.RevisionCountFailed {
 		if e.plan.Request.ForcePrune {
 			e.log.Warn("%s", statusLinef("Revision count failed; proceeding because prune --force was supplied (percentage threshold not enforced)"))

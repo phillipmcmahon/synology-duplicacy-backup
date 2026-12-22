@@ -11,6 +11,7 @@ type HealthRequest struct {
 	SecretsDir  string
 	JSONSummary bool
 	Verbose     bool
+	Chunks      bool
 }
 
 func NewHealthRequest(req *Request) HealthRequest {
@@ -25,6 +26,7 @@ func NewHealthRequest(req *Request) HealthRequest {
 		SecretsDir:  req.SecretsDir,
 		JSONSummary: req.JSONSummary,
 		Verbose:     req.Verbose,
+		Chunks:      req.HealthChunks,
 	}
 }
 

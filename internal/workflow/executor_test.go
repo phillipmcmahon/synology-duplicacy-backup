@@ -468,7 +468,7 @@ func TestExecutorRun_PruneOnlyStillPreparesDuplicacySetup(t *testing.T) {
 	defer log.Close()
 
 	lockParent := t.TempDir()
-	workRoot := t.TempDir()
+	workRoot := filepath.Join(t.TempDir(), "job")
 	rt := testRuntime()
 	rt.NewLock = func(_, label string) *lock.Lock { return lock.New(lockParent, label) }
 	rt.NewSourceLock = func(_, label string) *lock.Lock { return lock.NewSource(lockParent, label) }
@@ -497,7 +497,7 @@ func TestExecutorRun_PruneOnlyStillPreparesDuplicacySetup(t *testing.T) {
 		},
 	}
 
-	executor := NewExecutor(MetadataForLogDir("duplicacy-backup", "1.0.0", "now", logDir), rt, log, execpkg.NewMockRunner(), plan)
+	executor := NewExecutor(MetadataForLogDir("duplicacy-backup", "1.0.0", "now", logDir), rt, log, previewRunner(), plan)
 	if code := executor.Run(); code != 0 {
 		t.Fatalf("Run() = %d, want 0", code)
 	}
@@ -506,7 +506,7 @@ func TestExecutorRun_PruneOnlyStillPreparesDuplicacySetup(t *testing.T) {
 	}
 
 	output := readSingleLogFile(t, logDir)
-	for _, token := range []string{"Run started -", "Phase: Setup", "write JSON preferences", "Setup phase completed (dry-run)", "Phase: Prune", "Prune phase completed (dry-run)"} {
+	for _, token := range []string{"Run started -", "Phase: Setup", "Directory", "Setup phase completed (dry-run)", "Phase: Prune", "Prune phase completed (dry-run)"} {
 		if !strings.Contains(output, token) {
 			t.Fatalf("output missing %q:\n%s", token, output)
 		}
@@ -576,7 +576,7 @@ func TestExecutorRun_AllOperationsDryRun(t *testing.T) {
 	defer log.Close()
 
 	lockParent := t.TempDir()
-	workRoot := t.TempDir()
+	workRoot := filepath.Join(t.TempDir(), "job")
 	rt := testRuntime()
 	rt.NewLock = func(_, label string) *lock.Lock { return lock.New(lockParent, label) }
 	rt.NewSourceLock = func(_, label string) *lock.Lock { return lock.NewSource(lockParent, label) }
@@ -610,7 +610,7 @@ func TestExecutorRun_AllOperationsDryRun(t *testing.T) {
 		},
 	}
 
-	executor := NewExecutor(MetadataForLogDir("duplicacy-backup", "1.0.0", "now", logDir), rt, log, execpkg.NewMockRunner(), plan)
+	executor := NewExecutor(MetadataForLogDir("duplicacy-backup", "1.0.0", "now", logDir), rt, log, previewRunner(), plan)
 	if code := executor.Run(); code != 0 {
 		t.Fatalf("Run() = %d, want 0", code)
 	}
