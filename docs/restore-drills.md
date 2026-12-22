@@ -493,7 +493,8 @@ for `--checksum`, `--perms`, `--links` and `--safe-links`.
   repository access with `restore list-revisions` before restoring.
 - Use `restore run` for wrapper-managed drill execution. Use Duplicacy `init`
   only when you are deliberately running a fully manual Duplicacy drill.
-- Use snapshot ID `data` for repositories created by this tool.
+- Use snapshot ID `data` for backups made through the wrapper. The label
+  selects the configuration and does not change the snapshot ID.
 - Use `restore list-revisions` to choose a revision.
 - Restore only into the drill workspace.
 - Inspect restored data before copying anything back.

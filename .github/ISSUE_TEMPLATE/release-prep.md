@@ -7,20 +7,29 @@ assignees: []
 ---
 
 ## Why
+
 Why is this release being prepared now?
 
 ## Scope
-What shipped changes are intended for this release?
+
+Which operator-visible changes will ship?
 
 ## Done when
+
 - [ ] version metadata updated
 - [ ] changelog entry added or refreshed
 - [ ] testing baseline refreshed
-- [ ] local pre-push validation passed with `make validate`
-- [ ] Linux Go 1.26 validation passed
-- [ ] release-prep notes generated
 - [ ] prep commit pushed to `main`
+- [ ] Linux Go 1.26 validation passed in GitHub Actions for that commit
+- [ ] four smoke jobs and three Linux builds passed
+- [ ] NAS test scope and results recorded for operator-facing changes
+- [ ] release-prep notes generated with measured Go version and coverage
+- [ ] annotated tag pushed from the validated commit and release workflow passed
+- [ ] release attestations and all nine NAS mirror files verified
+- [ ] closure evidence posted and project board reconciled
+- [ ] release doctor passed after issue closure
 
 ## Notes
-Include any superseded release-attempt context, special verification, or
-distribution considerations here.
+
+Link the commit, GitHub Actions runs and release. Record any superseded
+attempts, checks that were omitted and the reason for each omission.

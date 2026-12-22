@@ -31,6 +31,7 @@ These commands require root because of the work they perform:
 | Command | Why root is required |
 |---|---|
 | `backup` | Creates a btrfs snapshot and needs complete source-tree read access. |
+| `config validate`, health checks and restore access for protected local filesystem storage | Reads protected metadata and, for content checks or file restores, the stored chunks. `restore plan` only reads configuration and state. |
 | `prune` / `prune --dry-run` for local filesystem storage | Reads protected local repository snapshot metadata to produce the safe-prune preview, and may then mutate the repository. |
 | `cleanup-storage` for local filesystem storage | Mutates a protected local backup repository. Local repository chunks and snapshots should remain OS-protected and policy-managed. |
 | `update --yes` | Activates a managed install under system-owned paths. |
@@ -92,24 +93,36 @@ Create a narrow sudoers file with `visudo`:
 sudo visudo -f /etc/sudoers.d/duplicacy-backup-operator
 ```
 
-Use exact command lines for the scheduled root-required operations:
+Keep only the commands you schedule. Match their absolute path, arguments
+and option order exactly. For example, the two verification tasks below
+need separate entries because only one includes `--chunks`.
 
 ```sudoers
 Cmnd_Alias DUPLICACY_BACKUP_SCHEDULED_BACKUPS = \
     /usr/local/bin/duplicacy-backup backup --storage onsite-usb homes, \
     /usr/local/bin/duplicacy-backup backup --storage offsite-storj homes
 
-Cmnd_Alias DUPLICACY_BACKUP_LOCAL_REPO_MUTATION = \
-    /usr/local/bin/duplicacy-backup prune --storage onsite-usb homes, \
-    /usr/local/bin/duplicacy-backup cleanup-storage --storage onsite-usb homes
+Cmnd_Alias DUPLICACY_BACKUP_LOCAL_PRUNE = \
+    /usr/local/bin/duplicacy-backup prune --storage onsite-usb homes
 
-operator ALL=(root) NOPASSWD: DUPLICACY_BACKUP_SCHEDULED_BACKUPS, DUPLICACY_BACKUP_LOCAL_REPO_MUTATION
+Cmnd_Alias DUPLICACY_BACKUP_LOCAL_HEALTH = \
+    /usr/local/bin/duplicacy-backup health status --storage onsite-usb homes, \
+    /usr/local/bin/duplicacy-backup health doctor --storage onsite-usb homes, \
+    /usr/local/bin/duplicacy-backup health verify --storage onsite-usb homes, \
+    /usr/local/bin/duplicacy-backup health verify --chunks --storage onsite-usb homes
+
+operator ALL=(root) NOPASSWD: DUPLICACY_BACKUP_SCHEDULED_BACKUPS, DUPLICACY_BACKUP_LOCAL_PRUNE, DUPLICACY_BACKUP_LOCAL_HEALTH
 ```
 
-Then set the sudoers file mode:
+For a scheduled JSON report, replace the relevant command with its exact
+JSON variant, such as `/usr/local/bin/duplicacy-backup health verify --json-summary --storage onsite-usb homes`.
+Keep `cleanup-storage` and forced pruning out of the routine schedule.
+
+Set the file mode and validate the rule.
 
 ```bash
 sudo chmod 0440 /etc/sudoers.d/duplicacy-backup-operator
+sudo visudo -cf /etc/sudoers.d/duplicacy-backup-operator
 ```
 
 Replace `operator`, labels, and storage names with the real scheduled task values.
@@ -117,12 +130,8 @@ Use `/usr/local/bin/duplicacy-backup` rather than relying on `PATH`, and use
 `sudo -n` in scheduled commands so a missing sudoers entry fails immediately
 instead of waiting for a password prompt.
 
-Avoid this broad rule unless you intentionally want the operator account to run
-any `duplicacy-backup` subcommand as root:
-
-```sudoers
-operator ALL=(root) NOPASSWD: /usr/local/bin/duplicacy-backup
-```
+Do not grant passwordless access to the binary without arguments. That
+would allow the operator to run every subcommand as root.
 
 ## Non-Root-Capable Commands
 
@@ -132,8 +141,9 @@ secrets, storage, workspace, state, log, and lock paths are accessible:
 | Command | Notes |
 |---|---|
 | `restore plan` | Reads config/state only and does not probe repository metadata. |
-| `restore select` / `restore run` / `restore list-revisions` | Restores write only to a drill workspace, never the live source path. Use `sudo` for local filesystem repositories because snapshot/chunk metadata is root-protected; object restore remains credential-governed, and remote mounted filesystem restore remains mount-permission governed. |
-| `health status` / `health doctor` / `health verify` | Requires access to Duplicacy storage and runtime paths. `health doctor` uses unprivileged `stat` probes for Btrfs backup-readiness checks; `health verify` verifies repository integrity and does not perform Btrfs backup-readiness checks. Use `sudo` for local filesystem repository access because metadata is root-protected; object repository access remains credential-governed, and remote mounted filesystem access remains mount-permission governed. |
+| `restore select` / `restore run` / `restore list-revisions` | Use the operator's credentials for object storage or mount permissions for remote filesystems. Restores write to a private drill workspace without replaying DSM ACLs. Use `sudo` for protected local filesystem repositories. |
+| `health status` / `health doctor` | Use `sudo` for protected local filesystem repositories. The Btrfs readiness probes in `health doctor` use unprivileged `stat` calls. |
+| `health verify` / `health verify --chunks` | The default checks revision references. Adding `--chunks` reads and verifies chunk contents. Both require `sudo` for protected local filesystem repositories. Use the operator's credentials for object storage or mount permissions for remote filesystems. Neither check needs source Btrfs access. |
 | `prune` / `cleanup-storage` for object storage or remote mounted filesystem storage | Mutates storage through Duplicacy credentials or mount permissions. The authority boundary is the credential or mount, not OS root. |
 | `cleanup-storage --dry-run` | Simulation-only; prints the repository validation and cleanup commands but does not scan chunks or inspect protected repository metadata. |
 | `config` / `diagnostics` / `notify` | Reads config/secrets and writes only normal command output or notifications. |

@@ -35,22 +35,27 @@ The restore script also runs `scripts/smoke-integrity.py`. A disposable
 store receives a good, truncated, zero-byte and recovered object in turn.
 Check the separate verification results, exit codes and a byte-for-byte
 restore. The real CLI job pins the Linux amd64 Duplicacy 3.3.1 release by
-SHA-256. It runs these commands as an ordinary Linux user with Python 3,
+SHA-256. It runs these checks as an ordinary Linux user with Python 3,
 Go 1.26 and `liblz4.so.1` available.
 
 ```sh
 go mod download
 sh scripts/smoke-restore-permissions.sh
 DUPLICACY_NATIVE_TEST=1 go test -count=1 -run '^TestNativeTwoPruneCycles$' ./internal/workflow
-go test -run '^$' -bench '^BenchmarkManifestSelection$' -benchmem ./internal/restore
 ```
 
 The native prune test ages a disposable revision, runs a preview and an
 ordinary prune, adds a revision, simulates an interruption before a second
 prune and checks reclamation and both retained restores. It uses no NAS
-credentials. The benchmark uses 100,000 synthetic entries and excludes
-network and native process time. Record wall time and peak memory on a
-representative NAS job separately.
+credentials.
+
+For an optional local benchmark, run the command below. It uses 100,000
+synthetic entries and excludes network and native process time. Record wall
+time and peak memory on a representative NAS job separately.
+
+```sh
+go test -run '^$' -bench '^BenchmarkManifestSelection$' -benchmem ./internal/restore
+```
 
 The offline mirror tests under `make validate` also require Python 3 and
 `jq`. They simulate GitHub and SSH using local test programs and test a
@@ -58,6 +63,19 @@ disconnection on either side of the promotion step. The real NAS acceptance
 check remains a separate release task.
 
 ## Quick Start
+
+Use the [GitHub Actions release checks](docs/release-playbook.md#3-validate-the-release-commit-in-github-actions)
+for the exact commit on `main`. Confirm the lint and test jobs, all four
+smoke jobs and the three Linux builds passed. The Release job runs only
+on a version tag. A documentation update ends with the successful `main`
+run. Leave the tag and mirror alone.
+
+### Optional local reproduction
+
+Use `make validate` with the Linux toolchain to run the local checks.
+To reproduce individual checks in Docker, run the following commands
+from the repository root. The normal GitHub Actions path requires no
+Docker installation on the Mac.
 
 ```bash
 # Representative Linux Go 1.26 validation
@@ -70,9 +88,8 @@ docker run --rm -v "$PWD":/work -w /work "$GO_CONTAINER_IMAGE" /bin/sh -lc \
   'export GOCACHE=/tmp/gocache && /usr/local/go/bin/go test -cover ./...'
 ```
 
-The macOS host environment is not treated as release-representative. Use the
-Linux Go 1.26 container for release validation, packaged-binary smoke checks,
-and any test runs that depend on Linux locking or filesystem behaviour.
+Run platform-specific tests on Linux. A macOS host can coordinate the
+release and inspect the results.
 
 The standard Linux setup is documented in
 [`docs/linux-environment.md`](docs/linux-environment.md).
@@ -84,24 +101,16 @@ For the full release process, use [`docs/release-playbook.md`](docs/release-play
 `scripts/test-release-toolchain.sh` checks the Go series in `go.mod`,
 the Docker image and every CI job. Its negative tests simulate a changed
 image, one mismatched CI job and a missing pin. Both `make validate` and
-CI run it. Release prep checks the container's own Go version and includes
-the measured patch version in the notes.
+CI run it. Use the Go version reported by the GitHub Actions Test job for
+release notes. The optional `make release-prep` command reports the Go
+version inside its local container.
 
 ## Current Release Baseline
 
 Release baseline for `v11.0.7`
 
-The baseline block is refreshed during release prep; `make release-prep`
-should be the reminder to update it before publishing.
-
-Representative Linux Go 1.26 validation for the current release baseline:
-
-- `go test ./...`
-- `go vet ./...`
-- `go run honnef.co/go/tools/cmd/staticcheck ./...`
-- `go test -cover ./...`
-
-Linux Go 1.26 validation results for this baseline
+Refresh this baseline from the GitHub Actions coverage report during release
+preparation. Recheck the final commit after any edits.
 
 - `go test ./...`
 - `go vet ./...`
@@ -478,11 +487,22 @@ GitHub-generated source archives should be downloaded and mirrored to:
 
 - `homestorage:/volume1/homes/phillipmcmahon/code/duplicacy-backup/latest/<tag>/`
 
-Use `scripts/finalize-release.sh --tag vX.Y.Z` as the supported post-release
-closure path. It mirrors the published asset set and source archives to
-`homestorage` under `latest/<tag>`, moves older release directories under
-`archive/<tag>`, runs the full release verifier, and prints a release-issue
-closure summary.
+After publication, follow the [release mirror guide](docs/release-mirror.md).
+Set `tag` to the published tag and `issue` to the release issue number.
+Replace both example values before running the script.
+
+```sh
+tag=vX.Y.Z
+issue=123
+sh ./scripts/finalize-release.sh --tag "$tag" --issue "$issue"
+```
+
+The script verifies the published assets and source archives, checks the
+new NAS copy before archiving older releases, audits the project board
+and prints the closure comment. Post that evidence before closing the
+issue, then run the release doctor as described in the
+[release playbook](docs/release-playbook.md). Mirroring leaves the
+installed NAS client unchanged.
 
 Use `scripts/mirror-release-assets.sh --tag vX.Y.Z` only when repairing the
 mirror step directly. Use `scripts/verify-release.sh --tag vX.Y.Z` when you
@@ -530,7 +550,7 @@ fail on non-Linux hosts. On macOS, the supported entrypoint is
 | `internal/duplicacy` | Duplicacy CLI wrapper and prune preview |
 | `internal/exec` | Command runner and mock runner behaviour |
 | `internal/logger` | Log formatting, colour handling, rotation |
-| `internal/permissions` | Permission normalization |
+| `internal/restore` | Restore selection, workspace boundaries and private drill permissions |
 | `internal/secrets` | File validation, parsing, masking |
 
 ## Current Approach
@@ -686,4 +706,6 @@ targeted coverage whenever they change:
 - README / CLI / operations examples for the current flag set
 - phase-oriented stderr output for normal, verbose, dry-run, and failure paths
 - JSON summaries for both run and health commands
-- release tarball smoke checks: archive contents, checksum validation, binary help/version, and installer help
+- release tarball smoke checks for all architectures, including archive
+  contents, checksums, binary architecture and installer help
+- binary `--help` and `--version` on the native amd64 runner

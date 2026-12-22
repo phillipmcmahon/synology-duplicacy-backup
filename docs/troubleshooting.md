@@ -61,7 +61,7 @@ backup was expected, check the endpoint, bucket and prefix first.
 See also:
 
 - [Configuration and secrets](configuration.md#output-model)
-- [Operator cheat sheet](cheatsheet.md#config-and-validation)
+- [Operator cheat sheet](cheatsheet.md#config-commands)
 
 ## Repository Access Requires Sudo
 
@@ -312,15 +312,16 @@ See also:
 
 ## Update Attestation Fails on an Expected Release
 
-If you use `--attestations required`, the updater must be able to run GitHub
-CLI attestation verification before extraction and install. On unattended
-systems this also means `gh` must be installed and logged in for the account
-running the scheduled update.
+Check the account and `PATH` used by the scheduled update, including any
+changes made by `sudo`. In that environment, run `command -v gh` and
+`gh auth status`. Check that the installed GitHub CLI supports
+`gh release verify-asset`.
 
-Use `--attestations auto` if you want scheduled updates to verify attestations
-when `gh` is available but continue with checksum verification when
-authenticated attestation checks are unavailable. Keep `required` when you want
-the update to stop unless attestation verification succeeds.
+If the updater cannot find `gh`, `--attestations auto` continues after the
+checksum check and `--attestations required` stops. If it finds `gh` but
+authentication or verification fails, both modes stop before extraction.
+Resolve the reported error before retrying. If the asset itself fails
+verification, keep the current version installed while investigating.
 
 See also:
 
@@ -352,7 +353,7 @@ on Synology scheduled-task output or email as the fallback signal.
 See also:
 
 - [Configuration and secrets](configuration.md#notifications)
-- [Operator cheat sheet](cheatsheet.md#notifications-and-secrets)
+- [Operator cheat sheet](cheatsheet.md#notifications)
 
 ## Config Validation Shows Not Checked
 
@@ -372,7 +373,7 @@ root-protected by design.
 See also:
 
 - [Configuration and secrets](configuration.md#conditional-validation)
-- [Operator cheat sheet](cheatsheet.md#config-and-validation)
+- [Operator cheat sheet](cheatsheet.md#config-commands)
 
 ## Log File Permission Is Denied
 
@@ -427,7 +428,9 @@ Start with the non-mutating rollback inspection:
 /usr/local/bin/duplicacy-backup rollback --check-only
 ```
 
-If the previous retained version is the right version, activate it with:
+Check the selected version. It can be a release candidate. To select a
+specific stable build, follow the [rollback procedure](operations.md#upgrade-and-rollback).
+If the default selection is correct, activate it with this command.
 
 ```bash
 sudo /usr/local/bin/duplicacy-backup rollback --yes
@@ -443,9 +446,10 @@ If an update reports path or layout errors, confirm that the command is being
 invoked through the installed symlink rather than from an extracted test
 package or a deleted working directory.
 
-If rollback reports that no previous retained version exists, the local update
-retention window has kept only the active binary. Install the desired release
-tarball manually, or increase future update retention with `update --keep`.
+If rollback finds no eligible older binary, check the retained versions,
+architecture and executable permissions. If the required version is missing,
+install its release package manually. Increase future retention with
+`update --keep` if needed.
 
 See also:
 

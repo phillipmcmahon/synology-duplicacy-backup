@@ -1,107 +1,77 @@
 # Linux Test and Packaging Environment
 
-This document describes the project's Linux validation and packaging
-environment. It is not production runtime guidance.
+## GitHub Actions validation
 
-Production use is scoped to Synology DSM with Btrfs-backed `/volume*` storage.
-Operational commands intentionally refuse to run on non-Synology systems, and
-backups require Btrfs snapshot-capable source paths by design. See
-[`requirements.md`](requirements.md) for the runtime requirements.
+GitHub Actions is the standard release validation environment. The
+[Build and Release workflow](../.github/workflows/build.yml) runs on
+Ubuntu. It checks the commit on `main` and repeats the checks on the
+stable tag before publishing the Linux packages. The Mac can review these
+runs, push the annotated tag and finalise the NAS mirror without Docker
+or a local Go installation. See the [release playbook](release-playbook.md)
+for the commands and the evidence to collect.
 
-Use this document whenever you need a consistent Linux environment for:
+The jobs use Go 1.26 from `actions/setup-go`. The UI package job also runs
+the Go image declared in
+[the release Dockerfile](../tools/release-validation/Dockerfile).
+`sh scripts/check-release-toolchain.sh` checks the Go series in `go.mod`,
+the Dockerfile and each CI setup step. Use the actual patch version
+reported in the GitHub Actions Test job for release notes. Update the
+playbook and test baseline when changing the Go series.
 
-- release validation
-- coverage runs
-- test-package generation
+Production use requires Synology DSM. Backups require Btrfs snapshots
+on the source volume. See the [runtime requirements](requirements.md).
 
-This repo does **not** treat the macOS host as release-representative.
+## Optional local reproduction
 
-## Standard Environment
+Docker is optional for release operators. Use a Linux development host
+to reproduce a failure or build a private test package. The container
+commands below also work from a Mac with a Docker-compatible runtime
+and the `docker` CLI. Keep public packaging in GitHub Actions.
 
-Use:
+| Task | Local requirements |
+| --- | --- |
+| Reproduce the lint and test jobs with `make validate` | Linux, Go 1.26 with race support, Make, Git, Python 3, `jq` and the shell utilities used by the test scripts |
+| Run `make validate-full` | The above plus Docker for the UI bundle check |
+| Run `make release-prep` or build a local NAS test bundle | The repository scripts, a working Docker CLI and daemon, and access to the declared Go image |
 
-- Docker
-- the Go container image declared in
-  [`tools/release-validation/Dockerfile`](../tools/release-validation/Dockerfile)
-- the repo mounted at `/work`
-- a temporary Go build cache inside the container
-
-Treat this as the standard Linux environment for the project.
-Dependabot monitors the Dockerfile so routine Go container image updates arrive
-as normal dependency PRs. The image and each GitHub Actions setup-go step
-use the Go 1.26 series declared by `go.mod`. Run
-`sh scripts/check-release-toolchain.sh` to check those three sources.
-When moving to a new Go series, update them together with the release
-playbook and test baseline. Release preparation also checks the actual
-container toolchain and records its patch version in the draft notes.
-
-For normal release work, prefer:
-
-```bash
-make release-prep RELEASE_VERSION=v11.x.y
-```
-
-That command wraps the standard Linux validation flow for the requested release
-version and writes the release prep outputs into `build/release-prep/`.
-
-## Rules
-
-- Run validation in Linux, not on the macOS host.
-- Generate local test tarballs and checksums in Linux, not on the macOS host.
-- Treat the macOS host as an orchestrator only.
-- Use the same container image for testing and packaging unless there is a
-  deliberate reason not to.
-- Public release artefacts are built by GitHub Actions after the release tag is
-  pushed.
-
-## Prerequisites on macOS
-
-Any Docker-compatible Linux runtime is fine, but it must expose a working
-`docker` CLI on the host.
-
-Typical local setup:
-
-```bash
-docker version
-```
-
-If you use Colima, confirm it is running:
-
-```bash
-colima status
-```
-
-If it is stopped:
-
-```bash
-colima start
-```
-
-## Standard Validation Commands
-
-Run these from the repo root.
+Run from the repository root. For the container examples, check that
+`docker version` reports both a client and server. A Colima user can
+check `colima status` and use `colima start` if necessary. The scripts mount
+the checkout at `/work` and use a temporary Go cache.
 
 ### Local pre-push validation
-
-Before pushing to `origin`, run:
 
 ```bash
 make validate
 ```
 
-That local gate mirrors GitHub's lint and test jobs: formatting check,
-`go vet ./...`, `go run honnef.co/go/tools/cmd/staticcheck ./...`,
-the `Plan` section-boundary architecture guard, race-enabled tests, and all
-shell script tests. For changes that touch UI smoke automation, release
-packaging, or GitHub workflow gates, run:
+This checks formatting, `go vet`, Staticcheck, the Plan section boundary,
+the coverage floors, race-enabled tests and the shell test scripts.
+For local UI packaging checks, use the extended command.
 
 ```bash
 make validate-full
 ```
 
-That adds the UI surface smoke bundle integrity check used by CI.
+The native Duplicacy and Btrfs smoke jobs run separately in GitHub
+Actions. See the [testing guide](../TESTING.md#restore-permission-regression)
+for disposable Duplicacy 3.3.1 test instructions.
 
-### Representative release validation
+### Optional container release preparation
+
+For a local draft and Linux measurements, use a clean `main` checkout
+with the intended changelog entry. Replace `v11.x.y` with the planned tag.
+
+```bash
+make release-prep RELEASE_VERSION=v11.x.y
+```
+
+The command checks the source version fallback, runs Linux tests, vet,
+Staticcheck and coverage, and records the container's measured Go version.
+It writes a draft and logs under `build/release-prep/<tag>/`. Compare
+these with the Test job on the exact release commit before using them.
+
+### Individual container checks
 
 ```bash
 GO_CONTAINER_IMAGE="$(awk 'toupper($1) == "FROM" { print $2; exit }' tools/release-validation/Dockerfile)"
@@ -136,7 +106,7 @@ docker run --rm -v "$PWD":/work -w /work "$GO_CONTAINER_IMAGE" /bin/sh -lc \
    /usr/local/go/bin/go tool cover -func=/tmp/cover.out | tail -n 1'
 ```
 
-## Standard Packaging Commands
+## Optional test packages
 
 Use the repo scripts for local test-package builds. They already enforce the
 Linux-only packaging flow. Keep all local test packages under the structured
@@ -151,20 +121,16 @@ Do not create ad-hoc package directories elsewhere under `build/`, and do not
 drop new artefacts flat into `build/test-packages` or
 `build/test-packages/release`.
 
-For NAS smoke packages with instructions, prefer the bundle helper and use a
-campaign-style run id rather than a fix-specific one. The issue or metadata can
-describe the exact fix being validated; the folder name should help an operator
-identify the active validation campaign quickly.
-
-For release-candidate UI consistency testing, use the dedicated UI surface
-bundle wrapper instead of hand-copying an ad-hoc runner:
+Use a separate run ID for each NAS test. Include the scope and commit in
+the metadata and use the UI bundle helper for operator output checks.
 
 ```bash
 sh ./scripts/package-ui-surface-smoke.sh
 ```
 
 See [`ui-surface-smoke.md`](ui-surface-smoke.md) for the NAS execution and
-review process.
+review process. For a custom test bundle, first set `instructions` to an
+existing Markdown file containing the test procedure.
 
 ```bash
 RUN_ID="nas-runtime-smoke-$(date -u '+%Y%m%d%H%M%S')"
@@ -172,14 +138,14 @@ RUN_ID="nas-runtime-smoke-$(date -u '+%Y%m%d%H%M%S')"
 sh ./scripts/package-test-bundle.sh \
   --run-id "$RUN_ID" \
   --kind release \
-  --version "v7.1.1-${RUN_ID}-dirty" \
+  --version "$(git describe --tags --always --dirty)-$RUN_ID" \
   --build-time "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
   --goos linux \
   --goarch amd64 \
   --default-label homes \
   --default-storage onsite-garage \
   --default-workspace-root /volume1/restore-drills \
-  --instructions build/test-packages/instructions/${RUN_ID}.md
+  --instructions "$instructions"
 ```
 
 The helper writes all artefacts for that run under
@@ -242,10 +208,10 @@ make package-synology
 - verifies checksum validity
 - unpacks the archive and checks contents
 - verifies binary architecture with `file`
-- runs safe smoke checks such as:
-  - binary `--version`
-  - binary `--help`
-  - installer `--help`
+- checks installer `--help` for every package
+- runs binary `--version` and `--help` only for a matching native Linux
+  architecture, excluding armv7. On an amd64 runner, ARM packages receive
+  archive and architecture checks without executing the ARM binaries.
 
 ## Do Not Do These
 
@@ -257,7 +223,8 @@ make package-synology
 
 ## If Something Fails
 
-Check these first:
+For a workflow failure, open the failed GitHub Actions job and inspect
+the failing step. For a local container failure, check the following.
 
 - `docker version`
 - enough disk space for the container image and Go cache

@@ -228,9 +228,17 @@ func TestReleaseDocs_StayAlignedWithCurrentSurface(t *testing.T) {
 		},
 		filepath.Join(root, "docs", "quickstart.md"): {
 			"backup on Synology DSM",
-			"does not initialize new Duplicacy repositories",
-			"duplicacy init homes s3://s3.example.com/my-backup-bucket/homes",
+			"does not initialise new Duplicacy repositories",
 			"Repository Access : Not initialized",
+		},
+		filepath.Join(root, "docs", "cheatsheet.md"): {
+			"verification_depth", "verification_passed", "last_successful_chunk_verify_at",
+		},
+		filepath.Join(root, "docs", "workflow-scheduling.md"): {
+			"verify_warn_after_hours", "last_successful_chunk_verify_at",
+		},
+		filepath.Join(root, "docs", "release-mirror.md"): {
+			"GitHub Projects", "`jq`", "gh release verify-asset",
 		},
 		filepath.Join(root, "docs", "configuration.md"): {
 			"$HOME/.config/duplicacy-backup/secrets/<label>-secrets.toml",
@@ -254,6 +262,9 @@ func TestReleaseDocs_StayAlignedWithCurrentSurface(t *testing.T) {
 			"verify-release.sh",
 		},
 		filepath.Join(root, "docs", "release-playbook.md"): {
+			"gh run list --workflow build.yml",
+			"TestNativeTwoPruneCycles",
+			"gh run view",
 			"mirror-release-assets.sh",
 			"verify-release.sh",
 			"Release Tracking Conventions",

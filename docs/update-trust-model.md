@@ -19,23 +19,26 @@ At install time, `duplicacy-backup update`:
 - extracts the package with path and symlink safety checks
 - runs the packaged installer from the extracted package directory
 
-By default, update uses `--attestations off` so existing scheduled NAS update
-jobs keep checksum-only behaviour. Operators who want stronger verification can
-opt in:
+Every mode checks the package checksum. The table assumes that check passed.
+
+| Mode | `gh` missing from `PATH` | `gh` available and verification succeeds | `gh` available but authentication or verification fails |
+|---|---|---|---|
+| `--attestations off` (default) | Continue | Continue without calling `gh` | Continue without calling `gh` |
+| `--attestations auto` | Continue with checksums only | Continue | Stop before extraction |
+| `--attestations required` | Stop before extraction | Continue | Stop before extraction |
+
+Use `required` to allow installation only after a successful attestation check.
 
 ```bash
 sudo /usr/local/bin/duplicacy-backup update --attestations required --yes
 ```
 
-`--attestations required` needs GitHub CLI on `PATH` and stops before
-extraction/install if release-asset attestation verification is unavailable or
-fails. `--attestations auto` verifies when `gh` is available, skips
-attestation verification when `gh` is missing, and still stops when
-verification fails.
-
-On unattended systems, `gh` must also be logged in for attestation verification;
-otherwise use `--attestations auto` so scheduled updates can continue with
-checksum verification when authenticated attestation checks are unavailable.
+For unattended updates, check `gh auth status` and access to
+`gh release verify-asset` in the account and environment that will run the
+update. A scheduled command under `sudo` can have a different `PATH` and
+GitHub login from your terminal. If `gh` is found but returns an error,
+both `auto` and `required` stop. See
+[attestation troubleshooting](troubleshooting.md#update-attestation-fails-on-an-expected-release).
 
 Attestation verification strengthens the normal update path, but it still
 trusts GitHub as the release and attestation authority. If your threat model

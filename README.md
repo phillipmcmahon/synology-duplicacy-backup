@@ -92,13 +92,13 @@ project setup context.
 
 ### 1. Download a Synology release
 
-Use a packaged Synology release tarball from GitHub releases. Maintainers can
-build Synology packages with `make synology`, but normal operators should start
-from a published release.
+Download the package for your NAS architecture from
+[GitHub Releases](https://github.com/phillipmcmahon/synology-duplicacy-backup/releases/latest).
 
-Before release, CI smoke-tests each packaged tarball by checking the archive
-contents, checksum validation, binary `--version` and `--help`, and installer
-`--help`.
+GitHub Actions checks the archive contents, checksum, binary architecture
+and installer `--help` for all three Linux packages. The amd64 runner also
+executes the amd64 binary with `--version` and `--help`. It checks the arm64
+and armv7 packages without running their binaries.
 
 Release preparation should follow [`docs/release-playbook.md`](docs/release-playbook.md).
 The standard Linux validation and packaging environment is documented in
@@ -174,9 +174,13 @@ storage = "s3://rustfs.local/my-backup-bucket/homes"
 
 ### 4. Validate and run
 
-Before validating, initialize the selected storage with the Duplicacy CLI using
-the same label and storage value. `duplicacy-backup` does not create new
-Duplicacy repositories.
+For new storage, follow the [initial setup](docs/quickstart.md) with the
+Duplicacy CLI. Use the exact `storage` URL or filesystem path from the config.
+The wrapper uses the Duplicacy snapshot ID `data` for every backup. The label
+`homes` selects the wrapper profile and `onsite-usb` selects a storage entry
+within it. Give each source its own storage directory or object prefix.
+If you already have backups, skip initialisation and check the existing
+revisions with `restore list-revisions`.
 
 Start with validation and a dry run before scheduling anything:
 
@@ -189,8 +193,6 @@ sudo duplicacy-backup backup --storage onsite-usb --dry-run homes
 
 # Run a backup
 sudo duplicacy-backup backup --storage onsite-usb homes
-sudo duplicacy-backup prune --storage onsite-usb homes
-sudo duplicacy-backup cleanup-storage --storage onsite-usb homes
 
 # Check backup freshness and repository status
 sudo duplicacy-backup health status --storage onsite-usb homes
@@ -207,6 +209,11 @@ duplicacy-backup restore plan --storage onsite-usb homes
 sudo duplicacy-backup restore list-revisions --storage onsite-usb homes
 sudo duplicacy-backup restore run --storage onsite-usb --revision 2403 --path docs/readme.md --yes homes
 ```
+
+Keep retention work separate from the first backup. Review the deletion
+plan with `sudo duplicacy-backup prune --dry-run --storage onsite-usb homes`.
+Reserve `cleanup-storage` for exceptional maintenance with other clients
+idle. See [Workflow and scheduling](docs/workflow-scheduling.md).
 
 When a root-required command is invoked with normal `sudo` metadata from the
 operator account, default config, secrets, log, state, and lock paths still

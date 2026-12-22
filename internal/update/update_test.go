@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -534,19 +535,25 @@ func TestRunInstallAttestationFailureBlocksInstall(t *testing.T) {
 	updater := New("duplicacy-backup", "4.1.8", rt)
 	updater.HTTPClient = server.Client()
 	updater.APIBase = server.URL
-	updater.VerifyAsset = func(string, string, string) ([]byte, error) {
-		return []byte("attestation mismatch"), exec.ErrNotFound
-	}
-	updater.RunInstaller = func(string, []string) ([]byte, error) {
-		t.Fatal("RunInstaller should not be called after attestation verification failure")
-		return nil, nil
-	}
-
-	_, err := updater.RunResult(Options{Yes: true, Keep: DefaultKeep, Attestations: "auto"})
-	if err == nil ||
-		!strings.Contains(err.Error(), "release attestation verification failed") ||
-		!strings.Contains(err.Error(), "attestation mismatch") {
-		t.Fatalf("RunResult() err = %v", err)
+	for _, tc := range []struct{ mode, diagnostic string }{
+		{"auto", "attestation mismatch"},
+		{"auto", "authentication required"},
+		{"required", "authentication required"},
+	} {
+		t.Run(tc.mode+"/"+tc.diagnostic, func(t *testing.T) {
+			updater.VerifyAsset = func(string, string, string) ([]byte, error) {
+				return []byte(tc.diagnostic), errors.New("exit status 1")
+			}
+			updater.RunInstaller = func(string, []string) ([]byte, error) {
+				t.Fatal("installer ran after gh failed verification")
+				return nil, nil
+			}
+			_, err := updater.RunResult(Options{Yes: true, Keep: DefaultKeep, Attestations: tc.mode})
+			if err == nil || !strings.Contains(err.Error(), "release attestation verification failed") ||
+				!strings.Contains(err.Error(), tc.diagnostic) {
+				t.Fatalf("RunResult() err = %v", err)
+			}
+		})
 	}
 }
 

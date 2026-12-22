@@ -103,6 +103,9 @@ By default, rollback selects the highest retained semantic version below the
 active version. It skips newer staged releases, symlinks, empty or
 non-executable files, and filenames for other architectures. If no earlier
 version qualifies, the command stops without changing the installation.
+An older release candidate can qualify. For example, after an upgrade to
+`11.0.7`, the default could be `11.0.7-rc.3` if it is still installed.
+To return to the previous stable build, specify its retained version.
 
 The stable command must point to `current` and `current` must point to the
 versioned binary. A direct link to a versioned binary cannot be switched by
@@ -120,7 +123,8 @@ after changing `current`. Confirm the resulting version before resuming
 scheduled backups.
 
 ```bash
-sudo /usr/local/bin/duplicacy-backup rollback --version v5.1.1 --yes
+/usr/local/bin/duplicacy-backup rollback --version v11.0.6 --check-only
+sudo /usr/local/bin/duplicacy-backup rollback --version v11.0.6 --yes
 /usr/local/bin/duplicacy-backup --version
 ```
 

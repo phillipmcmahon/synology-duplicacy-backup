@@ -55,6 +55,11 @@ explicit operator action, not as a routine scheduled task.
 
 ## Health Checks
 
+`health verify` checks that the chunks referenced by visible revisions exist.
+A chunk can pass that check and still be unreadable. `health verify --chunks`
+reads and verifies the contents with a fresh cache. Allow time for the entire
+retained history and check remote transfer costs first.
+
 ```bash
 # Fast health summary for homes on local filesystem storage onsite-usb
 sudo duplicacy-backup health status --storage onsite-usb homes
@@ -62,14 +67,28 @@ sudo duplicacy-backup health status --storage onsite-usb homes
 # Run a doctor check for homes on local filesystem storage onsite-usb
 sudo duplicacy-backup health doctor --storage onsite-usb homes
 
-# Run verify for homes on local filesystem storage onsite-usb
+# Check revision references on a protected local filesystem
 sudo duplicacy-backup health verify --storage onsite-usb homes
+
+# Read and verify the referenced chunk contents
+sudo duplicacy-backup health verify --chunks --storage onsite-usb homes
+
+# Check references on object storage as the operator
+duplicacy-backup health verify --storage offsite-storj homes
+
+# Read all referenced chunks on object storage after checking transfer costs
+duplicacy-backup health verify --chunks --storage offsite-storj homes
 
 # Write a JSON verify report for homes on local filesystem storage onsite-usb
 sudo duplicacy-backup health verify --json-summary --storage onsite-usb homes
 ```
 
-Exit codes:
+In the JSON report, check `verification_depth` and `verification_passed`.
+`last_successful_chunk_verify_at` records the most recent successful content
+check when available. A freshness warning can still affect overall health.
+
+Health exit codes
+
 - `0` healthy
 - `1` degraded
 - `2` unhealthy
@@ -118,12 +137,16 @@ sudo duplicacy-backup restore select --storage onsite-usb homes
 
 # Start the picker under a known subtree in a large backup
 sudo duplicacy-backup restore select --storage onsite-usb --path-prefix phillipmcmahon/code homes
+
+# Restore from object storage as the operator
+duplicacy-backup restore select --storage offsite-storj homes
 ```
 
 At the restore-point prompt, enter the displayed choice number, or type a
-revision ID with `r<id>` or `rev <id>`. Restore into the drill workspace first;
-copy back only after inspection. Use [Restore drills](restore-drills.md) for
-expert primitives, selective restore examples, and the copy-back procedure.
+revision ID with `r<id>` or `rev <id>`. Compare a restored file with a known
+good copy from the same revision. The drill uses private permissions and
+does not recreate DSM ACLs. Review permissions before
+[manual copy-back](restore-drills.md#copy-back-deliberately).
 
 ## Notifications
 
@@ -147,6 +170,7 @@ duplicacy-backup rollback --check-only
 sudo duplicacy-backup rollback --yes
 ```
 
+Check the rollback selection before activation. It can be a release candidate.
 Use [Operations](operations.md#upgrade-and-rollback) for install, update, and
 rollback workflow. Use [Update trust model](update-trust-model.md) for checksum
 and attestation choices.
@@ -166,7 +190,7 @@ layout and runtime path details.
 ## Rules Of Thumb
 
 - Start with `--dry-run` for destructive or unfamiliar commands.
-- Initialize new storage with Duplicacy before validating it here.
+- Initialise new storage once with the snapshot ID `data`. See the [quickstart](quickstart.md).
 - Schedule backup, prune, health, and diagnostics as separate DSM tasks.
 - Use `sudo -n` only for root-required scheduled commands.
 - Use `--json-summary` when automation needs machine-readable output.

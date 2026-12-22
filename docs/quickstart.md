@@ -4,9 +4,18 @@ This is the shortest useful path from an installed binary to one validated
 backup on Synology DSM. It assumes a Btrfs-backed source and a storage entry
 that uses S3-compatible Duplicacy credentials.
 
-`duplicacy-backup` does not initialize new Duplicacy repositories. Before the
-validation step below, the selected storage must already be initialized with the
-Duplicacy CLI using the same label and storage value.
+`duplicacy-backup` does not initialise new Duplicacy repositories. Use the
+Duplicacy CLI once for each new storage path. Skip step 3 if the repository
+already exists.
+
+| Name in this example | Purpose |
+|---|---|
+| `homes` | Wrapper label for the source and its configuration files |
+| `offsite-s3` | Storage entry selected by `--storage` |
+| `data` | Duplicacy snapshot ID used by the wrapper for backups and restores |
+
+Use a separate storage directory or bucket prefix for each source. The
+wrapper label alone does not separate their histories.
 
 ## 1. Create One Config File
 
@@ -58,19 +67,24 @@ chmod 700 "$HOME/.config/duplicacy-backup/secrets"
 chmod 600 "$HOME/.config/duplicacy-backup/secrets/homes-secrets.toml"
 ```
 
-## 3. Initialize Storage With Duplicacy
+## 3. Initialise new storage with Duplicacy
 
-Run this once with the Duplicacy CLI, outside `duplicacy-backup`, for the same
-label and storage value:
+Run the native CLI from a dedicated setup directory. Pass `data` as the
+snapshot ID and copy the `storage` value from the selected TOML entry.
+Supply the backend credentials when Duplicacy prompts for them.
 
 ```sh
-mkdir -p "$HOME/duplicacy-init/homes"
-cd "$HOME/duplicacy-init/homes"
-duplicacy init homes s3://s3.example.com/my-backup-bucket/homes
+(
+  mkdir -p "$HOME/duplicacy-init/homes/offsite-s3" &&
+  cd "$HOME/duplicacy-init/homes/offsite-s3" &&
+  duplicacy init data s3://s3.example.com/my-backup-bucket/homes
+)
 ```
 
-Use the credential setup required by your Duplicacy backend. After the
-repository exists, return to your normal working directory and continue.
+If this step fails, check the path and credentials before continuing. If
+an existing repository has backups under another snapshot ID, inspect
+those revisions with Duplicacy before starting a new history. Changing
+the wrapper label does not rename an existing snapshot ID.
 
 ## 4. Validate
 
@@ -78,9 +92,10 @@ repository exists, return to your normal working directory and continue.
 duplicacy-backup config validate --storage offsite-s3 homes
 ```
 
-Validation should report `Result : Passed`. If it fails, fix that before
-running a backup. `Repository Access : Not initialized` means the storage is
-reachable but the Duplicacy repository still needs to be created with Duplicacy.
+Validation should report `Result : Passed`. If you see
+`Repository Access : Not initialized`, check the endpoint, bucket and
+prefix first. Only initialise the location if you intended to start a new
+repository there.
 
 ## 5. Dry Run
 

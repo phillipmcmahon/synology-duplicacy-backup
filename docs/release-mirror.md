@@ -3,7 +3,9 @@
 GitHub Releases supplies the managed updater. The NAS holds an independent
 local copy of the published files for recovery or manual installation. A
 standalone candidate belongs in a private test folder. Keep it out of this
-tree and leave the scheduled command in place until the release is approved.
+tree. Mirroring a release leaves the installed NAS client and scheduled
+command unchanged. See [upgrade and rollback](operations.md#upgrade-and-rollback)
+for the separate installation step.
 
 ## Destination
 
@@ -12,14 +14,32 @@ The default SSH host is `homestorage`. The mirror root is
 It holds `latest/<tag>` and `archive/<tag>`. Use `--host` and
 `--remote-root` together to specify a different destination.
 
-Use the [release playbook](release-playbook.md). The release operator needs
-a local checkout with the annotated tags, Git, GitHub CLI with attestation
-support, SSH and Python 3. The host needs Python 3 with the standard library,
-space for the incoming release and a single filesystem for promotion. Run
-the normal closure step only after the stable release has been published.
+## Prerequisites
+
+The Mac can finalise a release without Docker. Use the same Git checkout
+throughout publication, transfer and any retries.
+
+- Fetch the annotated tags from the project remote. Keep the checkout
+  on a clean `main` branch.
+- Install Git, `jq`, Python 3, SSH and a recent authenticated GitHub CLI
+  (`gh`) with `gh release verify` and `gh release verify-asset` support.
+- Check GitHub Projects access. The board audit reads the project, and
+  `scripts/project-transition.sh` needs permission to change its fields
+  and update the release issue.
+- Confirm that the SSH account can run Python 3 on the NAS and write to
+  the mirror root. Keep staging, `latest` and `archive` on one filesystem
+  with space for the incoming files.
+
+## Finalise a published release
+
+Wait for the tag workflow's **Release** job to succeed. Follow the
+[release playbook](release-playbook.md). Replace `vX.Y.Z` and `123` with
+the stable tag and release issue number. Run from the checkout root.
 
 ```sh
-sh ./scripts/finalize-release.sh --tag vX.Y.Z --issue <release-issue-number>
+tag=vX.Y.Z
+issue=123
+sh ./scripts/finalize-release.sh --tag "$tag" --issue "$issue"
 ```
 
 ## What gets checked
@@ -45,17 +65,19 @@ sh ./scripts/finalize-release.sh --tag vX.Y.Z --issue <release-issue-number>
 5. Confirm the final inventory over SSH and change `receipt.json` from
    `pending` to `verified`. Finalisation also runs `verify-release.sh` and
    the board audit before printing the proposed closure comment.
+   Post the comment with the commit and Actions run links, close the issue,
+   then run the release doctor as described in the playbook.
 
 ## Retry a transfer
 
 After a disconnect, keep the previous release, the local receipt and any
 complete new release. Retry from the same checkout. If two complete tags
 are present after promotion, the script rechecks both before archiving
-the older one.
+the older one. Use the same `tag` value as before.
 
 ```sh
-sh ./scripts/mirror-release-assets.sh --tag vX.Y.Z
-sh ./scripts/verify-release.sh --tag vX.Y.Z
+sh ./scripts/mirror-release-assets.sh --tag "$tag" &&
+sh ./scripts/verify-release.sh --tag "$tag"
 ```
 
 If a release predates receipts and the compressed source downloads have

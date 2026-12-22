@@ -25,12 +25,13 @@ Use these rules before creating tasks:
 - `prune` runs as the operator user for object storage or remote mounted
   filesystem storage when the operator owns the config, secrets, state, log,
   lock, and credential or mount access.
-- `health status` / `doctor` / `verify` and restore revision/list/run/select
-  commands use `sudo -n` for local filesystem repositories because repository
-  metadata is root-protected.
-- `health`, `diagnostics`, restore planning, object repository restore, and
-  remote mounted filesystem repository restore commands run as the operator
-  user.
+- All health checks, `restore list-revisions`, `restore run` and
+  `restore select` require `sudo` for protected local
+  filesystem repositories. Use `sudo -n` in scheduled jobs.
+- Run these commands as the operator for object storage and remote mounts
+  when credentials or mount permissions allow. An S3 endpoint on the local
+  network still uses object storage credentials.
+- Run `diagnostics` and `restore plan` as the operator for all storage types.
 - `cleanup-storage` is manual or exceptional maintenance, not a routine
   schedule.
 - `prune --force` is manual only. Do not schedule it routinely.
@@ -205,31 +206,37 @@ homes      -> offsite-storj   -> weekly
 
 ### Monthly Verify Slot
 
-Use this for storage-integrity verification. It can take longer than status or
-doctor checks, so give it its own window.
+Use `health verify` to check that visible revisions reference existing chunks.
+A damaged object can still be listed. To check the stored bytes, run
+`health verify --chunks` in a separate maintenance window. It uses a fresh
+verification cache and can read the entire retained history. Check the
+expected runtime and any remote transfer charges before scheduling it.
 
-Use `sudo -n` for local filesystem repositories because their Duplicacy metadata
-is root-protected. `prune --dry-run` is also repository-derived and needs the
-same boundary for local filesystem repositories. Object repositories and remote
-mounted filesystem repositories can run as the operator user without `sudo`
-when their credentials or mount permissions allow access.
-
-Command templates:
+Choose one command per task. These examples use the `homes` label.
 
 ```bash
-# Local filesystem repositories
-sudo -n /usr/local/bin/duplicacy-backup health verify --storage <storage> <label>
+# Reference checks
+sudo -n /usr/local/bin/duplicacy-backup health verify --storage onsite-usb homes
+/usr/local/bin/duplicacy-backup health verify --storage offsite-storj homes
 
-# Object repositories or remote mounted filesystem repositories
-/usr/local/bin/duplicacy-backup health verify --storage <storage> <label>
+# Content checks
+sudo -n /usr/local/bin/duplicacy-backup health verify --chunks --storage onsite-usb homes
+/usr/local/bin/duplicacy-backup health verify --chunks --storage offsite-storj homes
 ```
 
-Example entries:
+For local filesystem jobs, match the scheduled arguments exactly in
+[sudoers](privilege-model.md#least-privilege-sudo-for-scheduled-tasks),
+including any `--chunks` or `--json-summary` option.
 
-```text
-homes      -> onsite-usb      -> monthly
-homes      -> offsite-storj   -> monthly
-```
+The default `verify_warn_after_hours` is 168 hours (seven days). A monthly
+task alone will trigger a warning. Schedule reference checks more frequently
+or adjust the threshold to match your policy. The warning uses the previous
+recorded attempt at either depth, even if it failed. Monitor
+`last_successful_chunk_verify_at` separately for each label and storage.
+Only a passing content check updates it.
+
+Schedule a [restore drill](restore-drills.md) as a separate exercise to
+confirm that the operator can recover and open files in the workspace.
 
 ## Synology Task Scheduler Setup
 

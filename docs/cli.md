@@ -134,7 +134,12 @@ The workspace's top-level `.duplicacy` directory is reserved for the wrapper.
 | Command | Description |
 |---|---|
 | `rollback --check-only` | Inspect retained managed-install versions and the selected rollback version |
-| `rollback [--version <tag>] --yes` | Activate a validated, older retained stable version for the installed architecture |
+| `rollback [--version <tag>] --yes` | Activate the selected retained binary for the installed architecture |
+
+The default is the highest retained semantic version below the active version.
+This can be a release candidate. Inspect the selection with `rollback --check-only`
+and use `--version` to choose a specific retained build, including a newer
+staged build. See [Upgrade and rollback](operations.md#upgrade-and-rollback).
 
 ## Health Commands
 
